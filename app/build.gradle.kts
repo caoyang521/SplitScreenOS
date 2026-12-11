@@ -11,8 +11,8 @@ android {
         applicationId = "com.splitscreen.dual"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "4.1"
+        versionCode = 19
+        versionName = "5.0"
     }
 
     buildTypes {

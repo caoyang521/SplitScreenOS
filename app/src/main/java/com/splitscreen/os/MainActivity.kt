@@ -2,13 +2,18 @@ package com.splitscreen.os
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -41,10 +46,14 @@ class MainActivity : Activity() {
     private var leftPkg: String? = null
     private var rightPkg: String? = null
 
+    /** 刚发起分屏：此时的 onStop 是「去分屏」而不是「回桌面」，不能还原沉浸策略 */
+    private var launchingSplit = false
+
     private lateinit var leftPane: Pane
     private lateinit var rightPane: Pane
     private lateinit var startButton: TextView
     private lateinit var footer: TextView
+    private lateinit var statusView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,9 +94,9 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(MP, WC).apply {
                 setMargins(10.dp(this@MainActivity), 8.dp(this@MainActivity), 10.dp(this@MainActivity), 6.dp(this@MainActivity))
             }
-            setOnClickListener { startSplit(false) }
+            setOnClickListener { startSplit() }
             setOnLongClickListener {
-                startSplit(true)
+                cycleTopOffset()
                 true
             }
         }
@@ -100,9 +109,17 @@ class MainActivity : Activity() {
             setOnClickListener { showForceHelp() }
         }
 
+        statusView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            gravity = Gravity.CENTER
+            pad(this@MainActivity, 8, 6, 8, 6)
+            setOnClickListener { showForceHelp() }
+        }
+
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(C_BG0)
+            addView(statusView)
             addView(row)
             addView(startButton)
             addView(footer)
@@ -115,6 +132,7 @@ class MainActivity : Activity() {
 
         refreshPanes()
         refreshFooter()
+        refreshStatus()
         loadApps { startWizard() }
     }
 
@@ -137,10 +155,20 @@ class MainActivity : Activity() {
         super.onResume()
         ForceSplit.restoreImmersive(this)
         refreshFooter()
+        refreshStatus()
+    }
+
+    /**
+     * 离开界面时还原系统状态栏策略。
+     * 只有在「不是刚发起分屏」的情况下才还原，所以回桌面能立刻恢复原来的显示。
+     */
+    override fun onStop() {
+        super.onStop()
+        if (!launchingSplit) ForceSplit.restoreImmersive(this)
     }
 
     /* ---------------- 启动分屏 ---------------- */
-    private fun startSplit(freeform: Boolean) {
+    private fun startSplit() {
         val l = leftPkg
         val r = rightPkg
         if (l == null || r == null) {
@@ -151,18 +179,90 @@ class MainActivity : Activity() {
             toast("左右不能是同一个应用")
             return
         }
-        // 只对这两个应用隐藏状态栏，避免顶部留白；回桌面自动恢复
-        ForceSplit.applyImmersiveScoped(this, listOf(l, r, packageName))
+        val forced = ForceSplit.isForced(this)
+        val blocked = listOf(l, r).filter { !InstalledApps.isSplitCapable(this, it) }
+        if (!forced && blocked.isNotEmpty()) {
+            showBlockedDialog(blocked)
+            return
+        }
+        reallyStart(l, r)
+    }
+
+    private fun reallyStart(l: String, r: String) {
+        markLaunching()
+        ForceSplit.applyImmersiveScoped(this, listOf(l, r))
         startButton.isEnabled = false
-        val done: (String) -> Unit = { msg ->
+
+        val sp = getSharedPreferences("split", MODE_PRIVATE)
+        val ratio = sp.getFloat("ratio", 0.5f)
+        val offset = sp.getInt("topOffset", 32)
+        ensureOverlay()
+        AppLauncher.startPair(this, l, r, ratio, offset) { msg ->
             startButton.isEnabled = true
             toast(msg)
         }
-        if (freeform) {
-            AppLauncher.startFreeformPair(this, l, r, done)
-        } else {
-            AppLauncher.startSystemSplit(this, l, r, done)
+    }
+
+    /** 中间的紫色细条需要悬浮窗权限，没有就先引导开启 */
+    private fun ensureOverlay() {
+        if (!Settings.canDrawOverlays(this)) {
+            toast("开启「悬浮窗」权限后，中间的紫色细条才能拖动调比例")
+            try {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                )
+            } catch (_: Throwable) {
+            }
+            return
         }
+        try {
+            startService(Intent(this, SplitOverlayService::class.java))
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 长按开始分屏：在几档顶部偏移之间切换，用来把自由窗口标题栏推到屏幕外 */
+    private fun cycleTopOffset() {
+        val sp = getSharedPreferences("split", MODE_PRIVATE)
+        val steps = intArrayOf(0, 16, 32, 48, 64)
+        val cur = sp.getInt("topOffset", 32)
+        val next = steps[((steps.indexOf(cur).takeIf { it >= 0 } ?: -1) + 1) % steps.size]
+        sp.edit().putInt("topOffset", next).apply()
+        refreshFooter()
+        toast("顶部偏移 $next dp，点「开始分屏」生效")
+    }
+
+    private fun markLaunching() {
+        launchingSplit = true
+        handler.removeCallbacksAndMessages(LAUNCH_TOKEN)
+        handler.postAtTime({ launchingSplit = false }, LAUNCH_TOKEN, android.os.SystemClock.uptimeMillis() + 3000)
+    }
+
+    /** 选中的应用不支持分屏且强制分屏没开：先把原因和命令说清楚，再让用户决定 */
+    private fun showBlockedDialog(pkgs: List<String>) {
+        val names = pkgs.map { InstalledApps.resolve(this, it)?.label ?: it }.joinToString("、")
+        val cmd = "adb shell settings put global force_resizable_activities 1"
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("还没开强制分屏")
+            .setMessage(
+                "$names 没有声明可调整大小，车机分屏会把它们全屏打开并盖住另一半。\n\n" +
+                    "任意应用都能分屏的前提是打开系统的强制开关，这个开关只能由 ADB 写入一次：\n\n" +
+                    "① 车机开启开发者选项 + USB 调试，连电脑\n" +
+                    "② 执行下面这条命令\n\n$cmd\n\n" +
+                    "③ 回到本应用，点顶部状态条确认「已开启」后再分屏\n\n" +
+                    "授权一次即可，重启车机后仍然有效。"
+            )
+            .setPositiveButton("复制命令") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("adb", cmd))
+                toast("命令已复制")
+            }
+            .setNeutralButton("仍要尝试") { _, _ -> reallyStart(leftPkg!!, rightPkg!!) }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     /* ---------------- 状态 ---------------- */
@@ -172,12 +272,22 @@ class MainActivity : Activity() {
     }
 
     private fun refreshFooter() {
-        footer.text = if (ForceSplit.isForced(this)) {
-            "长按「开始分屏」= 自由窗口模式 · 点此处设置"
+        val offset = getSharedPreferences("split", MODE_PRIVATE).getInt("topOffset", 32)
+        footer.text = "顶部偏移 ${offset}dp · 长按「开始分屏」切换 · 分屏后拖中间紫条改比例"
+        footer.setTextColor(C_TEXT_FAINT)
+    }
+
+    /** 顶部状态条：直接显示系统里的真实开关值，不猜 */
+    private fun refreshStatus() {
+        val forced = ForceSplit.isForced(this)
+        val freeform = ForceSplit.isFreeformOn(this)
+        statusView.text = if (forced) {
+            "强制分屏 已开启 · 任意应用可并排" + if (freeform) " · 自由窗口已开" else ""
         } else {
-            "强制分屏未开启 · 点此授权（白名单外的应用需要）"
+            "强制分屏 未开启（系统值 = 0）· 白名单外的应用会全屏覆盖 · 点此开启"
         }
-        footer.setTextColor(if (ForceSplit.isForced(this)) C_TEXT_FAINT else C_WARN)
+        statusView.setTextColor(if (forced) C_TEXT_DIM else C_WARN)
+        statusView.setBackgroundColor(if (forced) 0x00000000 else 0x22FF9800)
     }
 
     private fun setSide(side: Int, pkg: String?) {
@@ -190,20 +300,29 @@ class MainActivity : Activity() {
 
     private fun showForceHelp() {
         val forced = ForceSplit.isForced(this)
+        val cmd = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
         val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("强制分屏设置")
+            .setTitle(if (forced) "强制分屏：已开启" else "强制分屏：未开启")
             .setMessage(
                 if (forced) {
-                    "强制分屏：已开启\n\n开始分屏时会只对这两个应用隐藏状态栏，回到桌面后系统状态栏自动恢复。"
+                    "系统当前值 force_resizable_activities = 1\n\n任意应用都能被并排分屏。开始分屏时只对这两个应用隐藏状态栏，回到桌面后系统状态栏自动恢复。"
                 } else {
-                    "强制分屏：未开启\n\n${ForceSplit.adbSteps(this)}"
+                    ForceSplit.adbSteps(this)
                 }
             )
             .setPositiveButton("关闭", null)
+        if (!forced) {
+            builder.setNegativeButton("复制命令") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("adb", cmd))
+                toast("已复制授权命令")
+            }
+        }
         if (ForceSplit.hasPermission(this) && !forced) {
             builder.setNeutralButton("一键开启") { _, _ ->
                 val msg = ForceSplit.enable(this)
                 refreshFooter()
+                refreshStatus()
                 toast(msg)
             }
         }
@@ -260,7 +379,9 @@ class MainActivity : Activity() {
         }
 
         for (app in list) {
-            column.addView(row(app.icon, app.label, app.packageName) {
+            val unsupported = !ForceSplit.isForced(this) && !InstalledApps.isSplitCapable(this, app.packageName)
+            val subtitle = if (unsupported) "${app.packageName} · 需先开启强制分屏" else app.packageName
+            column.addView(row(app.icon, app.label, subtitle) {
                 setSide(side, app.packageName)
                 close()
                 if (sequential) {
@@ -268,7 +389,7 @@ class MainActivity : Activity() {
                         if (side == LEFT && rightPkg == null) {
                             showPickerSequential(RIGHT)
                         } else if (leftPkg != null && rightPkg != null) {
-                            startSplit(false)
+                            startSplit()
                         }
                     }, 250)
                 }
@@ -437,5 +558,6 @@ class MainActivity : Activity() {
     private companion object {
         const val LEFT = 0
         const val RIGHT = 1
+        val LAUNCH_TOKEN = Any()
     }
 }

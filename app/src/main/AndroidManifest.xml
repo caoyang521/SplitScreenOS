@@ -7,6 +7,9 @@
         android:name="android.permission.WRITE_SECURE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- 中间悬浮分隔条：拖动改变左右比例 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+
     <!-- 枚举设备上已安装、可启动的应用 -->
     <queries>
         <intent>
@@ -33,6 +36,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name=".SplitOverlayService"
+            android:exported="false" />
     </application>
 
 </manifest>

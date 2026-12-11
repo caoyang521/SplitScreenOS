@@ -6,64 +6,59 @@ import android.content.Intent
 import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
+import android.view.WindowManager
 
 /**
- * 进入分屏：
- * 1) 先把左侧应用全屏启动；
- * 2) 再用 FLAG_ACTIVITY_LAUNCH_ADJACENT + SPLIT_SCREEN_SECONDARY 启动右侧，
- *    由系统把两个应用并排铺满，分隔条是系统的，可直接拖动改比例。
+ * 用自由窗口把两个应用各自塞进半屏。
  *
- * 备用：自由窗口模式（长按按钮触发），按精确半屏坐标启动。
+ * 车机没有系统分屏时，LAUNCH_ADJACENT 会被忽略，只能用 freeform + 精确 bounds。
+ * 前置条件是系统里两个开关为 1（由 ADB 写入一次）：
+ *   force_resizable_activities = 1   让未声明可调整大小的应用也能进窗口
+ *   enable_freeform_support = 1      打开自由窗口
+ *
+ * 顶部偏移 topOffsetDp：自由窗口的标题栏在最上面，把 window 顶边往上推，
+ * 让标题栏落到屏幕外，内容就能贴住屏幕顶部。
  */
 object AppLauncher {
 
     private const val WM_FREEFORM = 5
+    private const val WM_MULTI_WINDOW = 6
 
-    fun startSystemSplit(ctx: Context, left: String, right: String, onDone: (String) -> Unit) {
-        val leftIntent = InstalledApps.launchIntent(ctx, left)
-            ?: return onDone("左侧应用无法启动")
-        val rightIntent = InstalledApps.launchIntent(ctx, right)
-            ?: return onDone("右侧应用无法启动")
+    fun startPair(
+        ctx: Context,
+        left: String,
+        right: String,
+        ratio: Float,
+        topOffsetDp: Int,
+        onDone: (String) -> Unit
+    ) {
+        val b = screenBounds(ctx)
+        val split = (b.width() * ratio).toInt().coerceIn(b.width() / 8, b.width() * 7 / 8)
+        val off = dp(ctx, topOffsetDp)
+        val lRect = Rect(0, -off, split, b.height())
+        val rRect = Rect(split, -off, b.width(), b.height())
 
-        // 第一步：左侧按普通方式全屏启动，不强制窗口模式，避免被系统拒绝后连分屏都进不去
-        leftIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val leftOk = try {
-            ctx.startActivity(leftIntent)
-            true
-        } catch (_: Throwable) {
-            false
-        }
-        if (!leftOk) return onDone("左侧应用启动失败")
-
-        // 第二步：右侧带相邻标记启动，由系统把它放进旁边，分隔条由系统提供
+        val okLeft = launchFreeform(ctx, left, lRect)
         Handler(Looper.getMainLooper()).postDelayed({
-            rightIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            rightIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-            try {
-                ctx.startActivity(rightIntent)
-                onDone("已请求系统分屏，拖动中间把手可改比例")
-            } catch (_: Throwable) {
-                try {
-                    ctx.startActivity(rightIntent)
-                    onDone("右侧已全屏打开；可长按按钮改用自由窗口")
-                } catch (_: Throwable) {
-                    onDone("右侧应用启动失败")
+            val okRight = launchFreeform(ctx, right, rRect)
+            onDone(
+                when {
+                    okLeft && okRight -> "已按 ${(ratio * 100).toInt()}% 铺开；拖中间的紫色细条可改比例"
+                    okLeft -> "右侧应用没能进入窗口，可能仍不支持多窗口"
+                    else -> "启动失败，请检查应用是否可启动"
                 }
-            }
-        }, 900)
+            )
+        }, 700)
     }
 
-    /** 备用：两个自由窗口按半屏坐标铺满，比例固定 50% */
-    fun startFreeformPair(ctx: Context, left: String, right: String, onDone: (String) -> Unit) {
+    /** 悬浮条拖动后重排：按新比例重新放置两个窗口 */
+    fun reflow(ctx: Context, left: String, right: String, ratio: Float, topOffsetDp: Int) {
         val b = screenBounds(ctx)
-        val mid = b.width() / 2
-        val l = Rect(b.left, b.top, b.left + mid, b.bottom)
-        val r = Rect(b.left + mid, b.top, b.right, b.bottom)
-        val okLeft = launchFreeform(ctx, left, l)
-        Handler(Looper.getMainLooper()).postDelayed({
-            val okRight = launchFreeform(ctx, right, r)
-            onDone(if (okLeft && okRight) "已按左右各半启动（自由窗口）" else "自由窗口启动不完整")
-        }, 650)
+        val split = (b.width() * ratio).toInt().coerceIn(b.width() / 8, b.width() * 7 / 8)
+        val off = dp(ctx, topOffsetDp)
+        launchFreeform(ctx, left, Rect(0, -off, split, b.height()))
+        launchFreeform(ctx, right, Rect(split, -off, b.width(), b.height()))
     }
 
     private fun launchFreeform(ctx: Context, pkg: String, bounds: Rect): Boolean {
@@ -74,41 +69,43 @@ object AppLauncher {
             options.setLaunchBounds(bounds)
         } catch (_: Throwable) {
         }
-        trySetWindowingMode(options, WM_FREEFORM)
-        return try {
-            ctx.startActivity(intent, options.toBundle())
-            true
-        } catch (_: Throwable) {
-            try {
-                ctx.startActivity(intent)
-                true
-            } catch (_: Throwable) {
-                false
+        // 先按自由窗口请求，被拒再退到多窗口
+        if (!tryLaunch(ctx, intent, options, WM_FREEFORM)) {
+            if (!tryLaunch(ctx, intent, options, WM_MULTI_WINDOW)) {
+                return try {
+                    ctx.startActivity(intent, options.toBundle())
+                    true
+                } catch (_: Throwable) {
+                    false
+                }
             }
         }
+        return true
     }
 
-    private fun trySetWindowingMode(options: ActivityOptions, mode: Int) {
-        try {
-            ActivityOptions::class.java
-                .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-                .invoke(options, mode)
-        } catch (_: Throwable) {
-        }
+    private fun tryLaunch(
+        ctx: Context,
+        intent: Intent,
+        options: ActivityOptions,
+        windowingMode: Int
+    ): Boolean = try {
+        ActivityOptions::class.java
+            .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
+            .invoke(options, windowingMode)
+        ctx.startActivity(intent, options.toBundle())
+        true
+    } catch (_: Throwable) {
+        false
     }
 
     fun screenBounds(ctx: Context): Rect {
         @Suppress("DEPRECATION")
-        val dm = android.util.DisplayMetrics().also {
-            (ctx.getSystemService(Context.WINDOW_SERVICE) as android.view.WindowManager)
+        val dm = DisplayMetrics().also {
+            (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
                 .defaultDisplay.getRealMetrics(it)
         }
         return Rect(0, 0, dm.widthPixels, dm.heightPixels)
     }
 
-    fun capability(activity: android.app.Activity): String {
-        val pm = activity.packageManager
-        val freeform = pm.hasSystemFeature("android.software.freeform_window_management")
-        return "Android ${android.os.Build.VERSION.RELEASE} · " + (if (freeform) "自由窗口 支持" else "自由窗口 不支持")
-    }
+    fun dp(ctx: Context, value: Int): Int = (value * ctx.resources.displayMetrics.density).toInt()
 }

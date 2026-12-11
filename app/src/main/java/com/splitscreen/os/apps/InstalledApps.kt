@@ -2,6 +2,7 @@ package com.splitscreen.os.apps
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
 
@@ -56,6 +57,32 @@ object InstalledApps {
         val label = info.applicationInfo?.loadLabel(pm)?.toString() ?: packageName
         val icon = info.applicationInfo?.loadIcon(pm) ?: pm.defaultActivityIcon
         return InstalledApp(packageName, "", label, icon)
+    }
+
+    /**
+     * 该应用的启动页是否声明了可调整大小。
+     * 车机自带分屏的白名单本质就是这个标志；未声明时不开强制分屏只会被全屏覆盖。
+     */
+    fun isSplitCapable(context: Context, packageName: String): Boolean {
+        val pm = context.packageManager
+        val intent = try {
+            pm.getLaunchIntentForPackage(packageName)
+        } catch (_: Throwable) {
+            null
+        } ?: return false
+        val info = try {
+            pm.resolveActivity(intent, 0)
+        } catch (_: Throwable) {
+            null
+        }?.activityInfo ?: return false
+        val mode = try {
+            ActivityInfo::class.java.getField("resizeMode").getInt(info)
+        } catch (_: Throwable) {
+            -1
+        }
+        // 0 = RESIZEABLE, 2 = RESIZEABLE_VIA_SDK_VERSION, 3 = FORCED；
+        // 读不到时按「支持」处理，避免误挡用户
+        return mode == -1 || mode == 0 || mode == 2 || mode == 3
     }
 
     /** 该包是否可以直接启动 */
