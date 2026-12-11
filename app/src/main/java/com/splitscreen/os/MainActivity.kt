@@ -17,6 +17,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.splitscreen.os.apps.AppLauncher
+import com.splitscreen.os.apps.ForceSplit
 import com.splitscreen.os.apps.InstalledApp
 import com.splitscreen.os.apps.InstalledApps
 import com.splitscreen.os.util.*
@@ -38,6 +39,7 @@ class MainActivity : Activity() {
     private lateinit var rightCard: AppCard
     private lateinit var startButton: TextView
     private lateinit var tipView: TextView
+    private lateinit var forceView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -86,6 +88,16 @@ class MainActivity : Activity() {
         cards.addView(leftCard)
         cards.addView(rightCard)
         root.addView(cards)
+
+        forceView = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            gravity = Gravity.CENTER_VERTICAL
+            pad(this@MainActivity, 12, 9, 12, 9)
+            background = roundedBg(0x14FFB547, 10)
+            layoutParams = LinearLayout.LayoutParams(MP, WC).apply { bottomMargin = 10.dp(this@MainActivity) }
+            setOnClickListener { onForceClicked() }
+        }
+        root.addView(forceView)
 
         val actions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -137,7 +149,67 @@ class MainActivity : Activity() {
 
         setContentView(root)
         refreshCards()
+        refreshForce()
         loadApps { }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshForce()
+    }
+
+    /* ---------------- 强制分屏开关 ---------------- */
+    private fun refreshForce() {
+        val forced = ForceSplit.isForced(this)
+        val hasPerm = ForceSplit.hasPermission(this)
+        forceView.text = when {
+            forced -> "强制分屏：已开启 · 白名单外的应用也能并排"
+            hasPerm -> "强制分屏：未开启 · 点此一键开启"
+            else -> "强制分屏：未开启 · 需一次 ADB 授权（点此查看步骤）"
+        }
+        forceView.setTextColor(if (forced) C_OK else C_WARN)
+        forceView.background = roundedBg(if (forced) 0x143DD68C else 0x14FFB547, 10)
+    }
+
+    private fun onForceClicked() {
+        if (ForceSplit.isForced(this)) {
+            AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("强制分屏已开启")
+                .setMessage("系统已把任意应用视为可调整大小，白名单外的应用也能并排。\n\n如果某个应用仍然独占全屏，请重开车机分屏或重启车机后重试。")
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
+        if (ForceSplit.hasPermission(this)) {
+            val msg = ForceSplit.enable(this)
+            refreshForce()
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("开启强制分屏")
+            .setMessage(ForceSplit.adbSteps)
+            .setPositiveButton("我已授权，重试") { _, _ ->
+                if (ForceSplit.hasPermission(this)) {
+                    val msg = ForceSplit.enable(this)
+                    refreshForce()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "仍未获得授权，请确认已执行 ADB 命令", Toast.LENGTH_LONG).show()
+                }
+            }
+            .setNeutralButton("复制命令") { _, _ ->
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(
+                    android.content.ClipData.newPlainText(
+                        "adb",
+                        "adb shell pm grant com.splitscreen.os android.permission.WRITE_SECURE_SETTINGS"
+                    )
+                )
+                Toast.makeText(this, "已复制授权命令", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     /* ---------------- 卡片状态 ---------------- */
@@ -285,9 +357,11 @@ class MainActivity : Activity() {
             return
         }
         startButton.isEnabled = false
+        val forced = ForceSplit.isForced(this)
         AppLauncher.startSplit(this, l, r) { msg ->
             startButton.isEnabled = true
-            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            val prefix = if (forced) "" else "未开启强制分屏，白名单外的应用可能仍全屏。"
+            Toast.makeText(this, msg + (if (prefix.isEmpty()) "" else "\n$prefix"), Toast.LENGTH_LONG).show()
         }
     }
 
