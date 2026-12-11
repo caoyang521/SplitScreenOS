@@ -112,7 +112,7 @@ class MainActivity : Activity() {
         root.addView(footer)
         setContentView(root)
 
-        if (ForceSplit.hasPermission(this) && !ForceSplit.isForced(this)) {
+        if (ForceSplit.hasPermission(this) && (!ForceSplit.isForced(this) || !ForceSplit.isImmersiveForced(this))) {
             ForceSplit.enable(this)
         }
 
@@ -171,12 +171,6 @@ class MainActivity : Activity() {
 
     /* ---------------- 整屏坐标 ---------------- */
     private fun screenBounds(): Rect {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                return windowManager.currentWindowMetrics.bounds
-            } catch (_: Throwable) {
-            }
-        }
         @Suppress("DEPRECATION")
         val dm = android.util.DisplayMetrics().also {
             windowManager.defaultDisplay.getRealMetrics(it)
@@ -211,8 +205,13 @@ class MainActivity : Activity() {
     }
 
     private fun refreshFooter() {
-        val forced = ForceSplit.isForced(this)
-        footer.visibility = if (forced) View.GONE else View.VISIBLE
+        val ready = ForceSplit.isForced(this) && ForceSplit.isImmersiveForced(this)
+        footer.visibility = if (ready) View.GONE else View.VISIBLE
+        footer.text = if (ForceSplit.isForced(this)) {
+            "强制全屏未开启 · 点此去掉顶部留白"
+        } else {
+            "强制分屏未开启 · 点此授权"
+        }
     }
 
     private fun setSide(side: Int, pkg: String?) {
@@ -230,11 +229,25 @@ class MainActivity : Activity() {
     }
 
     private fun showForceHelp() {
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(if (ForceSplit.isForced(this)) "强制分屏已开启" else "开启强制分屏")
-            .setMessage(if (ForceSplit.isForced(this)) "系统已强制把任意应用当作可调整大小。" else ForceSplit.adbSteps)
-            .setPositiveButton("知道了", null)
-            .show()
+        val forced = ForceSplit.isForced(this)
+        val immersive = ForceSplit.isImmersiveForced(this)
+        val state = when {
+            forced && immersive -> "强制分屏：已开启\n强制全屏：已开启"
+            forced -> "强制分屏：已开启\n强制全屏：未开启（顶部仍会有状态栏留白）"
+            else -> "强制分屏：未开启"
+        }
+        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("强制分屏 / 强制全屏")
+            .setMessage(if (forced && immersive) state else "$state\n\n${ForceSplit.adbSteps}")
+            .setPositiveButton("关闭", null)
+        if (ForceSplit.hasPermission(this) && !(forced && immersive)) {
+            builder.setNeutralButton("一键开启") { _, _ ->
+                val msg = ForceSplit.enable(this)
+                refreshFooter()
+                toast(msg)
+            }
+        }
+        builder.show()
     }
 
     /* ---------------- 应用列表 ---------------- */

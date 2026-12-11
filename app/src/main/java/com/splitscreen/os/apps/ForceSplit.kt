@@ -17,6 +17,7 @@ object ForceSplit {
 
     private const val KEY_RESIZABLE = "force_resizable_activities"
     private const val KEY_FREEFORM = "enable_freeform_support"
+    private const val KEY_POLICY = "policy_control"
 
     /** 是否已通过 ADB 授予写安全设置权限 */
     fun hasPermission(ctx: Context): Boolean = try {
@@ -57,28 +58,48 @@ object ForceSplit {
             Settings.Global.putInt(ctx.contentResolver, KEY_FREEFORM, 1)
         } catch (_: Throwable) {
         }
+        val immersive = forceImmersive(ctx)
         return when {
             !okResizable -> "写入被固件拒绝"
-            isForced(ctx) -> "已开启强制分屏"
+            isForced(ctx) && immersive -> "已开启强制分屏 + 强制全屏"
+            isForced(ctx) -> "已开启强制分屏（强制全屏写入失败，固件可能锁定）"
             else -> "写入未生效，固件可能锁定了该设置"
+        }
+    }
+
+    /** 系统级沉浸策略：隐藏所有应用的状态栏/导航栏，消除顶部留白 */
+    fun isImmersiveForced(ctx: Context): Boolean = try {
+        Settings.Global.getString(ctx.contentResolver, KEY_POLICY)?.contains("immersive.full") == true
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun forceImmersive(ctx: Context): Boolean {
+        if (!hasPermission(ctx)) return false
+        return try {
+            Settings.Global.putString(ctx.contentResolver, KEY_POLICY, "immersive.full=*")
+            isImmersiveForced(ctx)
+        } catch (_: Throwable) {
+            false
         }
     }
 
     val adbSteps: String
         get() = """
-            车机自带分屏只放行部分应用，需要打开系统的「强制可调整大小」开关。这个开关只能通过 ADB 写入。
+            需要一次性 ADB 授权，之后强制分屏和强制全屏都会自动生效。
 
             步骤：
             1. 车机开启开发者选项与 USB（或无线）调试
             2. 电脑连接车机后执行：
                adb shell pm grant com.splitscreen.os android.permission.WRITE_SECURE_SETTINGS
-            3. 回到本应用，点「开启强制分屏」
+            3. 回到本应用，点下方「一键开启」
 
-            如果第 2 步无法授权，可直接在电脑执行：
+            如果第 2 步无法授权，可直接在电脑执行这三条：
                adb shell settings put global force_resizable_activities 1
                adb shell settings put global enable_freeform_support 1
-            执行后重开车机分屏功能即可。
+               adb shell settings put global policy_control immersive.full=*
 
+            第三条就是强制全屏、消除顶部状态栏留白的关键。
             授权只需一次，重启车机后仍然有效。
         """.trimIndent()
 }
