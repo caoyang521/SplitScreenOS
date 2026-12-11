@@ -276,7 +276,7 @@ class MainActivity : Activity() {
                 if (forced) {
                     "$state\n\n开始分屏时会自动隐藏这两个应用的状态栏，回到桌面后系统状态栏会自动恢复。"
                 } else {
-                    "$state\n\n${ForceSplit.adbSteps}"
+                    "$state\n\n${ForceSplit.adbSteps(this)}"
                 }
             )
             .setPositiveButton("关闭", null)

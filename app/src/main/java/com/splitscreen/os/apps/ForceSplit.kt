@@ -112,15 +112,14 @@ object ForceSplit {
         sp.edit().remove(KEY_ORIGINAL).apply()
     }
 
-    val adbSteps: String
-        get() = """
+    fun adbSteps(ctx: Context): String = """
             需要一次性 ADB 授权，之后强制分屏会自动生效。
 
             步骤：
             1. 车机开启开发者选项与 USB（或无线）调试
             2. 电脑连接车机后执行：
-               adb shell pm grant com.splitscreen.os android.permission.WRITE_SECURE_SETTINGS
-            3. 回到本应用，点下方「一键开启」
+               adb shell pm grant ${ctx.packageName} android.permission.WRITE_SECURE_SETTINGS
+            3. 回到本应用，点「一键开启」
 
             如果第 2 步无法授权，可直接在电脑执行这两条：
                adb shell settings put global force_resizable_activities 1
