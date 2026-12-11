@@ -10,6 +10,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
@@ -34,6 +35,7 @@ class MainActivity : Activity() {
     private lateinit var dockCountTv: TextView
     private lateinit var clockTv: TextView
     private lateinit var dateTv: TextView
+    private lateinit var ghostHint: TextView
 
     private var pickerOverlay: View? = null
     private var installedApps: List<InstalledApp> = emptyList()
@@ -377,8 +379,23 @@ class MainActivity : Activity() {
         })
         card.addView(head)
 
+        // 搜索框
+        val search = EditText(this).apply {
+            hint = "搜索已安装应用"
+            setSingleLine()
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            setTextColor(C_TEXT)
+            setHintTextColor(C_TEXT_FAINT)
+            pad(this@MainActivity, 12, 9, 12, 9)
+            background = roundedBg(0x0FFFFFFF, 10, 1, C_STROKE)
+            layoutParams = LinearLayout.LayoutParams(MP, WC).apply {
+                topMargin = 10.dp(this@MainActivity)
+            }
+        }
+        card.addView(search)
+
         val scroll = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(MP, (dm.heightPixels * 0.62).toInt())
+            layoutParams = LinearLayout.LayoutParams(MP, (dm.heightPixels * 0.55).toInt())
         }
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         scroll.addView(body)
@@ -414,19 +431,40 @@ class MainActivity : Activity() {
             }
         })
 
-        // 应用区
-        body.addView(sectionTitle("已安装应用 ${if (installedApps.isEmpty()) "· 读取中" else "（${installedApps.size}）"}"))
-        if (installedApps.isEmpty()) {
-            body.addView(TextView(this).apply {
-                text = "点此刷新应用列表"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setTextColor(C_ACCENT)
-                pad(this@MainActivity, 4, 8, 4, 8)
-                setOnClickListener { reloadInstalledApps() }
-            })
-        } else {
-            val cols = 5
-            installedApps.chunked(cols).forEach { rowApps ->
+        // 应用区（支持搜索过滤）
+        body.addView(sectionTitle(
+            if (installedApps.isEmpty()) "已安装应用 · 读取中" else "已安装应用（${installedApps.size}）"))
+        val appRows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(appRows)
+
+        val cols = 5
+        fun fillApps(query: String) {
+            appRows.removeAllViews()
+            if (installedApps.isEmpty()) {
+                appRows.addView(TextView(this).apply {
+                    text = "点此刷新应用列表"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextColor(C_ACCENT)
+                    pad(this@MainActivity, 4, 8, 4, 8)
+                    setOnClickListener { reloadInstalledApps() }
+                })
+                return
+            }
+            val filtered = installedApps.filter {
+                query.isBlank() ||
+                    it.label.contains(query, ignoreCase = true) ||
+                    it.packageName.contains(query, ignoreCase = true)
+            }
+            if (filtered.isEmpty()) {
+                appRows.addView(TextView(this).apply {
+                    text = "没有匹配的应用"
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextColor(C_TEXT_FAINT)
+                    pad(this@MainActivity, 4, 8, 4, 8)
+                })
+                return
+            }
+            filtered.chunked(cols).forEach { rowApps ->
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     layoutParams = LinearLayout.LayoutParams(MP, WC)
@@ -440,9 +478,17 @@ class MainActivity : Activity() {
                     })
                 }
                 for (i in rowApps.size until cols) row.addView(spacerCell())
-                body.addView(row)
+                appRows.addView(row)
             }
         }
+        fillApps("")
+        search.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: android.text.Editable?) {
+                fillApps(s?.toString() ?: "")
+            }
+        })
 
         overlay.addView(card)
         root.addView(overlay)
@@ -560,6 +606,7 @@ class MainActivity : Activity() {
                     dragSpec = spec
                     dragSourcePane = idx
                     dragActive = true
+                    split.panes.getOrNull(idx)?.alpha = 0.55f
                     showGhost(spec)
                     updateDrag(rawX, rawY)
                 }
@@ -601,6 +648,13 @@ class MainActivity : Activity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
             setTextColor(C_TEXT)
         })
+        ghostHint = TextView(this).apply {
+            text = "拖到目标窗口"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextColor(C_TEXT_DIM)
+            pad(this@MainActivity, 8, 0, 0, 0)
+        }
+        ghost.addView(ghostHint)
         ghost.visibility = View.VISIBLE
         ghost.bringToFront()
     }
@@ -616,11 +670,13 @@ class MainActivity : Activity() {
             split.panes.getOrNull(dragTargetPane ?: -1)?.setDragOver(false)
             dragTargetPane = newIdx
             target?.setDragOver(true)
+            ghostHint.text = if (newIdx != null) "松手放入窗口 ${newIdx + 1}" else "拖到目标窗口"
         }
     }
 
     private fun endDrag() {
         split.panes.getOrNull(dragTargetPane ?: -1)?.setDragOver(false)
+        split.panes.forEach { it.alpha = 1f }
         val target = dragTargetPane
         val source = dragSourcePane
         if (dragActive && target != null && source != null && target != source) {
@@ -653,6 +709,7 @@ class MainActivity : Activity() {
                     if (dx * dx + dy * dy > (28.dp(this) * 28.dp(this))) {
                         dragActive = true
                         dragSpec = candidate
+                        root.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
                         showGhost(candidate)
                     }
                 }
@@ -733,5 +790,14 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) immersive()
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        when {
+            pickerOverlay != null -> dismissPicker()
+            dragActive -> endDrag()
+            else -> super.onBackPressed()
+        }
     }
 }

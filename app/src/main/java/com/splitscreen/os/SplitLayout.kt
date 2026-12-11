@@ -2,8 +2,11 @@ package com.splitscreen.os
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.Typeface
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -40,11 +43,37 @@ class SplitLayout(context: Context) : ViewGroup(context) {
     private val divHits = ArrayList<DivHit>()
 
     private val dividerW = 6.dp(context)
-    private val touchSlop = 12.dp(context)
+    private val touchSlop = 16.dp(context)
     private var activeDiv = -1
 
     private val dividerPaint = Paint().apply { color = 0x24FFFFFF; isAntiAlias = true }
     private val dividerActivePaint = Paint().apply { color = C_ACCENT; isAntiAlias = true }
+    private val labelPaint = Paint().apply {
+        isAntiAlias = true
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+        textSize = 12.dp(context).toFloat()
+        typeface = Typeface.DEFAULT_BOLD
+    }
+    private val labelBgPaint = Paint().apply { isAntiAlias = true; color = 0xF2141A24.toInt() }
+    private val labelBorderPaint = Paint().apply {
+        isAntiAlias = true
+        color = C_ACCENT
+        style = Paint.Style.STROKE
+        strokeWidth = 1.dp(context).toFloat()
+    }
+
+    /** 双击分隔条恢复均分 */
+    private val gestureDetector = GestureDetector(context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (findDivider(e.x, e.y) >= 0) {
+                    equalize()
+                    return true
+                }
+                return false
+            }
+        })
 
     private val loc = IntArray(2)
     private val hitRect = Rect()
@@ -70,7 +99,7 @@ class SplitLayout(context: Context) : ViewGroup(context) {
         while (panes.size < target) {
             val index = panes.size
             val pane = PaneView(context).apply {
-                paneIndex = index
+                setIndex(index)
                 onSwap = { onRequestPicker?.invoke(this.paneIndex) }
                 onClose = {
                     setPaneContent(this.paneIndex, null)
@@ -83,7 +112,7 @@ class SplitLayout(context: Context) : ViewGroup(context) {
         removeAllViews()
         for (i in 0 until target) {
             val pane = panes[i]
-            pane.paneIndex = i
+            pane.setIndex(i)
             val app = oldApps?.getOrNull(i)
             pane.setContent(app)
             addView(pane)
@@ -219,18 +248,50 @@ class SplitLayout(context: Context) : ViewGroup(context) {
             val paint = if (i == activeDiv) dividerActivePaint else dividerPaint
             val cx = (d.rect.left + d.rect.right) / 2f
             val cy = (d.rect.top + d.rect.bottom) / 2f
-            if (d.vertical) {
-                canvas.drawRoundRect(cx - 1.5f, cy - 18.dp(context),
-                    cx + 1.5f, cy + 18.dp(context), 2f, 2f, paint)
-            } else {
-                canvas.drawRoundRect(cx - 18.dp(context), cy - 1.5f,
-                    cx + 18.dp(context), cy + 1.5f, 2f, 2f, paint)
-            }
-            // 整条浅色分隔线
+            // 整条分隔线
             if (d.vertical) {
                 canvas.drawRect(cx - 0.5f, d.rect.top.toFloat(), cx + 0.5f, d.rect.bottom.toFloat(), paint)
             } else {
                 canvas.drawRect(d.rect.left.toFloat(), cy - 0.5f, d.rect.right.toFloat(), cy + 0.5f, paint)
+            }
+            // 中间把手
+            if (d.vertical) {
+                canvas.drawRoundRect(cx - 2f, cy - 20.dp(context),
+                    cx + 2f, cy + 20.dp(context), 2f, 2f, paint)
+            } else {
+                canvas.drawRoundRect(cx - 20.dp(context), cy - 2f,
+                    cx + 20.dp(context), cy + 2f, 2f, 2f, paint)
+            }
+        }
+        // 拖动时显示各窗口比例
+        if (activeDiv >= 0) {
+            val d = divHits.getOrNull(activeDiv) ?: return
+            val pct = percentText()
+            val cx = (d.rect.left + d.rect.right) / 2f
+            val cy = (d.rect.top + d.rect.bottom) / 2f
+            val tw = labelPaint.measureText(pct)
+            val padH = 10.dp(context).toFloat()
+            val padV = 7.dp(context).toFloat()
+            val l = cx - tw / 2 - padH
+            val r = cx + tw / 2 + padH
+            val t = cy - labelPaint.textSize / 2 - padV - 4.dp(context)
+            val b = cy + labelPaint.textSize / 2 + padV - 4.dp(context)
+            canvas.drawRoundRect(l, t, r, b, 9.dp(context).toFloat(), 9.dp(context).toFloat(), labelBgPaint)
+            canvas.drawRoundRect(l, t, r, b, 9.dp(context).toFloat(), 9.dp(context).toFloat(), labelBorderPaint)
+            canvas.drawText(pct, cx, cy + labelPaint.textSize / 3 - 4.dp(context), labelPaint)
+        }
+    }
+
+    private fun percentText(): String {
+        return when (mode) {
+            Mode.H2, Mode.V2 -> {
+                val a = Math.round(ratios[0] * 100)
+                "$a% · ${100 - a}%"
+            }
+            else -> {
+                val a = Math.round(ratios[0] * 100)
+                val b = Math.round((ratios[1] - ratios[0]) * 100)
+                "$a% · $b% · ${100 - a - b}%"
             }
         }
     }
@@ -258,6 +319,7 @@ class SplitLayout(context: Context) : ViewGroup(context) {
     }
 
     override fun onTouchEvent(ev: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(ev)
         if (activeDiv < 0) return false
         val hit = divHits.getOrNull(activeDiv) ?: return false
         val ox = paddingLeft.toFloat(); val oy = paddingTop.toFloat()

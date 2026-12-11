@@ -5,9 +5,11 @@ import android.content.Context
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
@@ -22,29 +24,30 @@ import com.splitscreen.os.util.*
 
 /**
  * 单个分屏窗口。
- * 内容用 spec 描述：
- *   null          -> 空窗口
+ * 内容 spec：
+ *   null          -> 空窗口（引导选择）
  *   widget:music  -> 内置车机小组件
- *   app:包名       -> 设备上真实安装的应用（窗口内启动卡片）
+ *   app:包名       -> 设备上真实安装的应用
  */
 class PaneView(context: Context) : LinearLayout(context) {
 
+    private val badge: TextView
     private val iconView: TextView
     private val nameView: TextView
     private val content: FrameLayout
     private val bgDrawable: GradientDrawable
+    private var currentBg: Int = C_PANEL
 
     var contentSpec: String? = null
         private set
     var paneIndex: Int = 0
+        private set
 
     var onSwap: (() -> Unit)? = null
     var onClose: (() -> Unit)? = null
     var onIconDragStart: ((Int, Float, Float) -> Unit)? = null
     var onIconDragMove: ((Float, Float) -> Unit)? = null
     var onIconDragEnd: ((Float, Float, Boolean) -> Unit)? = null
-    /** 长按标题图标拖拽，或拖到其他窗口换内容 */
-    var onSpecChanged: (() -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private var dragging = false
@@ -53,11 +56,23 @@ class PaneView(context: Context) : LinearLayout(context) {
     private var downRawX = 0f
     private var downRawY = 0f
 
+    private var focused = false
+    private var dragOver = false
+
     init {
         orientation = VERTICAL
         bgDrawable = roundedBg(C_PANEL, 18, 1, C_STROKE)
         background = bgDrawable
 
+        badge = TextView(context).apply {
+            textSize = 10f
+            gravity = Gravity.CENTER
+            setTextColor(C_TEXT_DIM)
+            background = roundedBg(0x14FFFFFF, 6)
+            layoutParams = LayoutParams(20.dp(context), 18.dp(context)).apply {
+                rightMargin = 8.dp(context)
+            }
+        }
         iconView = TextView(context).apply {
             textSize = 15f
             gravity = Gravity.CENTER
@@ -72,13 +87,15 @@ class PaneView(context: Context) : LinearLayout(context) {
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
             setSingleLine()
             ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, 6.dp(context), 0, 6.dp(context))
         }
 
         val bar = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            pad(context, 10, 8, 10, 8)
+            pad(context, 10, 6, 8, 6)
         }
+        bar.addView(badge)
         bar.addView(iconView)
         bar.addView(nameView)
         bar.addView(barBtn("▦") { onSwap?.invoke() })
@@ -96,8 +113,15 @@ class PaneView(context: Context) : LinearLayout(context) {
         }
         addView(content)
 
-        installIconDrag()
+        setIndex(0)
+        attachDragGesture(iconView)
+        attachDragGesture(nameView)
         setContent(null)
+    }
+
+    fun setIndex(index: Int) {
+        paneIndex = index
+        badge.text = "${index + 1}"
     }
 
     private fun barBtn(sym: String, onClick: () -> Unit): TextView = TextView(context).apply {
@@ -105,33 +129,33 @@ class PaneView(context: Context) : LinearLayout(context) {
         textSize = 14f
         gravity = Gravity.CENTER
         setTextColor(C_TEXT_DIM)
-        layoutParams = LayoutParams(30.dp(context), 30.dp(context)).apply {
-            leftMargin = 4.dp(context)
+        layoutParams = LayoutParams(32.dp(context), 32.dp(context)).apply {
+            leftMargin = 2.dp(context)
         }
-        background = roundedBg(0x00000000, 8)
+        background = roundedBg(0x00000000, 9)
         setOnClickListener {
-            background = roundedBg(0x14FFFFFF, 8)
-            postDelayed({ background = roundedBg(0x00000000, 8) }, 120)
+            background = roundedBg(0x14FFFFFF, 9)
+            postDelayed({ background = roundedBg(0x00000000, 9) }, 120)
             onClick()
         }
     }
 
-    /* ---------------- 长按标题图标拖拽 ---------------- */
-    private fun installIconDrag() {
-        iconView.setOnTouchListener { _, ev ->
+    /* ---------------- 长按拖动（标题图标 / 标题文字都可以） ---------------- */
+    private fun attachDragGesture(target: View) {
+        target.setOnTouchListener { _, ev ->
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     lastRawX = ev.rawX; lastRawY = ev.rawY
                     downRawX = ev.rawX; downRawY = ev.rawY
                     dragging = false
-                    if (contentSpec != null) handler.postDelayed(dragStarter, 350)
+                    if (contentSpec != null) handler.postDelayed(dragStarter, 320)
                 }
                 MotionEvent.ACTION_MOVE -> {
                     lastRawX = ev.rawX; lastRawY = ev.rawY
                     if (!dragging) {
                         val dx = ev.rawX - downRawX
                         val dy = ev.rawY - downRawY
-                        if (dx * dx + dy * dy > (24.dp(context) * 24.dp(context))) {
+                        if (dx * dx + dy * dy > (22.dp(context) * 22.dp(context))) {
                             handler.removeCallbacks(dragStarter)
                         }
                     } else {
@@ -149,26 +173,32 @@ class PaneView(context: Context) : LinearLayout(context) {
                     dragging = false
                 }
             }
-            true
+            dragging || contentSpec != null
         }
     }
 
     private val dragStarter = Runnable {
         if (contentSpec != null) {
             dragging = true
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
             onIconDragStart?.invoke(paneIndex, lastRawX, lastRawY)
         }
     }
 
-    /* ---------------- 设置窗口内容 ---------------- */
+    /* ---------------- 内容 ---------------- */
     fun setContent(spec: String?) {
+        val changed = spec != contentSpec
         contentSpec = spec
         content.removeAllViews()
         when {
             spec == null -> showEmpty()
             spec.startsWith("app:") -> showApp(spec.removePrefix("app:"))
             spec.startsWith("widget:") -> showWidget(spec.removePrefix("widget:"))
-            else -> showWidget(spec) // 兼容旧的无前缀写法
+            else -> showWidget(spec)
+        }
+        if (changed && spec != null) {
+            content.alpha = 0f
+            content.animate().alpha(1f).setDuration(160).start()
         }
     }
 
@@ -216,12 +246,11 @@ class PaneView(context: Context) : LinearLayout(context) {
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        val bigIcon = ImageView(context).apply {
+        wrap.addView(ImageView(context).apply {
             setImageDrawable(icon)
-            layoutParams = LinearLayout.LayoutParams(64.dp(context), 64.dp(context))
+            layoutParams = LinearLayout.LayoutParams(60.dp(context), 60.dp(context))
             scaleType = ImageView.ScaleType.FIT_CENTER
-        }
-        wrap.addView(bigIcon)
+        })
         wrap.addView(TextView(context).apply {
             text = label
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 16f)
@@ -251,7 +280,7 @@ class PaneView(context: Context) : LinearLayout(context) {
             gravity = Gravity.CENTER
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                topMargin = 12.dp(context)
+                topMargin = 10.dp(context)
             }
         }
         wrap.addView(status)
@@ -294,7 +323,7 @@ class PaneView(context: Context) : LinearLayout(context) {
         wrap.addView(btnRow)
 
         wrap.addView(TextView(context).apply {
-            text = "车机支持自由窗口时，应用会显示在本窗口区域；否则以全屏方式运行，返回后回到分屏视图"
+            text = "车机支持自由窗口时应用显示在本窗口；否则全屏运行，返回后回到分屏"
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10f)
             setTextColor(C_TEXT_FAINT)
             gravity = Gravity.CENTER
@@ -331,42 +360,85 @@ class PaneView(context: Context) : LinearLayout(context) {
         )
     }
 
+    /* ---------------- 空窗口引导 ---------------- */
     private fun emptyView(): View {
         val wrap = LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
             pad(context, 20, 20, 20, 20)
+            isClickable = true
             setOnClickListener { onSwap?.invoke() }
+            background = selectable(0x00000000, 0x0E39D0FF)
         }
         wrap.addView(TextView(context).apply {
             text = "＋"
-            textSize = 30f
+            textSize = 26f
             gravity = Gravity.CENTER
-            setTextColor(C_TEXT_DIM)
-            background = roundedBg(0x00000000, 28, 2, 0x30FFFFFF)
-            layoutParams = LayoutParams(56.dp(context), 56.dp(context))
+            setTextColor(C_ACCENT)
+            background = roundedBg(0x1A39D0FF, 26, 2, 0x6639D0FF)
+            layoutParams = LayoutParams(52.dp(context), 52.dp(context))
         })
         wrap.addView(TextView(context).apply {
-            text = "点击选择要显示的 App"
-            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(C_TEXT_FAINT)
+            text = "选择要显示的 App"
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(C_TEXT)
             gravity = Gravity.CENTER
             layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = 12.dp(context)
             }
         })
+        wrap.addView(TextView(context).apply {
+            text = "也可以从底部应用坞拖一个应用进来"
+            setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            setTextColor(C_TEXT_FAINT)
+            gravity = Gravity.CENTER
+            layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                topMargin = 4.dp(context)
+            }
+        })
         return wrap
     }
 
+    private fun selectable(normal: Int, pressed: Int): StateListDrawable {
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), roundedBg(pressed, 14))
+            addState(intArrayOf(), roundedBg(normal, 14))
+        }
+    }
+
+    /* ---------------- 视觉状态 ---------------- */
     fun setFocused(focused: Boolean) {
-        bgDrawable.setStroke(1.dp(context), if (focused) C_STROKE_STRONG else C_STROKE)
-        invalidate()
+        if (this.focused == focused) return
+        this.focused = focused
+        badge.background = roundedBg(if (focused) 0x4D39D0FF else 0x14FFFFFF, 6)
+        badge.setTextColor(if (focused) C_ACCENT else C_TEXT_DIM)
+        applyBg()
     }
 
     fun setDragOver(over: Boolean) {
-        bgDrawable.setStroke(if (over) 2.dp(context) else 1.dp(context),
-            if (over) C_ACCENT else C_STROKE)
+        if (dragOver == over) return
+        dragOver = over
+        applyBg()
+    }
+
+    private fun applyBg() {
+        val bg = when {
+            dragOver -> 0x1F39D0FF
+            focused -> 0xFF131A24.toInt()
+            else -> C_PANEL
+        }
+        if (bg != currentBg) {
+            currentBg = bg
+            bgDrawable.setColor(bg)
+        }
+        val strokeWidth = if (dragOver) 2.dp(context) else if (focused) 2.dp(context) else 1.dp(context)
+        val strokeColor = when {
+            dragOver -> C_ACCENT
+            focused -> 0x8C39D0FF.toInt()
+            else -> C_STROKE
+        }
+        bgDrawable.setStroke(strokeWidth, strokeColor)
         invalidate()
     }
 }
