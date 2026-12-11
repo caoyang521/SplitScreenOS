@@ -14,10 +14,12 @@ import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import com.splitscreen.os.apps.AppLauncher
 import com.splitscreen.os.apps.ForceSplit
+import com.splitscreen.os.apps.SplitMode
 import com.splitscreen.os.apps.InstalledApp
 import com.splitscreen.os.apps.InstalledApps
 import com.splitscreen.os.util.*
@@ -35,11 +37,17 @@ class MainActivity : Activity() {
     private var leftPkg: String? = null
     private var rightPkg: String? = null
 
+    private var splitMode = SplitMode.AUTO
+    private var ratio = 0.5f
+
     private lateinit var leftCard: AppCard
     private lateinit var rightCard: AppCard
     private lateinit var startButton: TextView
     private lateinit var tipView: TextView
     private lateinit var forceView: TextView
+    private lateinit var ratioRow: LinearLayout
+    private lateinit var ratioLabel: TextView
+    private val chipViews = mutableListOf<TextView>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,6 +56,9 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("split", MODE_PRIVATE)
         leftPkg = prefs.getString("left", null)
         rightPkg = prefs.getString("right", null)
+        splitMode = runCatching { SplitMode.valueOf(prefs.getString("mode", "AUTO")!!) }
+            .getOrDefault(SplitMode.AUTO)
+        ratio = prefs.getFloat("ratio", 0.5f).coerceIn(0.3f, 0.7f)
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -88,6 +99,47 @@ class MainActivity : Activity() {
         cards.addView(leftCard)
         cards.addView(rightCard)
         root.addView(cards)
+
+        // 分屏方式：自动（系统分屏）/ 左右 / 上下（自由窗口）
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(MP, WC).apply { bottomMargin = 10.dp(this@MainActivity) }
+        }
+        chipViews.add(modeChip("自动", SplitMode.AUTO, modeRow, 8.dp(this)))
+        chipViews.add(modeChip("左右", SplitMode.SIDE, modeRow, 8.dp(this)))
+        chipViews.add(modeChip("上下", SplitMode.TOP, modeRow, 0))
+        root.addView(modeRow)
+
+        // 比例调节（仅自由窗口模式）
+        ratioRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(MP, WC).apply { bottomMargin = 10.dp(this@MainActivity) }
+        }
+        ratioLabel = TextView(this).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(C_TEXT_DIM)
+            layoutParams = LinearLayout.LayoutParams(WC, WC).apply { rightMargin = 10.dp(this@MainActivity) }
+        }
+        val seek = SeekBar(this).apply {
+            max = 100
+            progress = (ratio * 100).toInt()
+            layoutParams = LinearLayout.LayoutParams(0, WC, 1f)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    ratio = p.coerceIn(30, 70) / 100f
+                    getSharedPreferences("split", MODE_PRIVATE).edit()
+                        .putFloat("ratio", ratio).apply()
+                    refreshModeUi()
+                }
+
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        ratioRow.addView(ratioLabel)
+        ratioRow.addView(seek)
+        root.addView(ratioRow)
 
         forceView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -132,7 +184,7 @@ class MainActivity : Activity() {
         root.addView(actions)
 
         tipView = TextView(this).apply {
-            text = "点卡片选择应用 · 长按卡片清空\n${AppLauncher.capability(this@MainActivity)}"
+            text = "点卡片选择应用 · 长按清空\n自动=系统分屏（分隔条可拖动）· 左右/上下=自由窗口按比例铺满\n${AppLauncher.capability(this@MainActivity)}"
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             setTextColor(C_TEXT_FAINT)
             gravity = Gravity.CENTER
@@ -150,7 +202,48 @@ class MainActivity : Activity() {
         setContentView(root)
         refreshCards()
         refreshForce()
+        refreshModeUi()
         loadApps { }
+    }
+
+    private fun modeChip(label: String, m: SplitMode, parent: LinearLayout, trailingMargin: Int): TextView {
+        val chip = TextView(this).apply {
+            text = label
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+            gravity = Gravity.CENTER
+            pad(this@MainActivity, 0, 9, 0, 9)
+            layoutParams = LinearLayout.LayoutParams(0, WC, 1f).apply {
+                rightMargin = trailingMargin
+            }
+            setOnClickListener {
+                splitMode = m
+                getSharedPreferences("split", MODE_PRIVATE).edit()
+                    .putString("mode", m.name).apply()
+                refreshModeUi()
+            }
+        }
+        parent.addView(chip)
+        return chip
+    }
+
+    private fun refreshModeUi() {
+        chipViews.forEachIndexed { i, chip ->
+            val selected = i == splitMode.ordinal
+            chip.background = if (selected) {
+                gradientBg(intArrayOf(C_ACCENT, C_ACCENT2), 10)
+            } else {
+                roundedBg(C_PANEL2, 10, 1, C_STROKE)
+            }
+            chip.setTextColor(if (selected) 0xFF04121A.toInt() else C_TEXT)
+            chip.setTypeface(null, if (selected) Typeface.BOLD else Typeface.NORMAL)
+        }
+        ratioRow.visibility = if (splitMode == SplitMode.AUTO) View.GONE else View.VISIBLE
+        val p = (ratio * 100).toInt()
+        ratioLabel.text = if (splitMode == SplitMode.TOP) {
+            "上 $p% / 下 ${100 - p}%"
+        } else {
+            "左 $p% / 右 ${100 - p}%"
+        }
     }
 
     override fun onResume() {
@@ -358,7 +451,9 @@ class MainActivity : Activity() {
         }
         startButton.isEnabled = false
         val forced = ForceSplit.isForced(this)
-        AppLauncher.startSplit(this, l, r) { msg ->
+        val targetMode = splitMode
+        val targetRatio = ratio
+        AppLauncher.startSplit(this, l, r, targetMode, targetRatio) { msg ->
             startButton.isEnabled = true
             val prefix = if (forced) "" else "未开启强制分屏，白名单外的应用可能仍全屏。"
             Toast.makeText(this, msg + (if (prefix.isEmpty()) "" else "\n$prefix"), Toast.LENGTH_LONG).show()
