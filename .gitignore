@@ -7,5 +7,6 @@ captures/
 .externalNativeBuild/
 .cxx/
 *.apk
+!dist/*.apk
 *.keystore
 *.jks
