@@ -17,8 +17,6 @@ import android.os.Looper
  */
 object AppLauncher {
 
-    private const val WM_SPLIT_PRIMARY = 3
-    private const val WM_SPLIT_SECONDARY = 4
     private const val WM_FREEFORM = 5
 
     fun startSystemSplit(ctx: Context, left: String, right: String, onDone: (String) -> Unit) {
@@ -27,34 +25,27 @@ object AppLauncher {
         val rightIntent = InstalledApps.launchIntent(ctx, right)
             ?: return onDone("右侧应用无法启动")
 
+        // 第一步：左侧按普通方式全屏启动，不强制窗口模式，避免被系统拒绝后连分屏都进不去
         leftIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val primary = ActivityOptions.makeBasic()
-        trySetWindowingMode(primary, WM_SPLIT_PRIMARY)
         val leftOk = try {
-            ctx.startActivity(leftIntent, primary.toBundle())
+            ctx.startActivity(leftIntent)
             true
         } catch (_: Throwable) {
-            try {
-                ctx.startActivity(leftIntent)
-                true
-            } catch (_: Throwable) {
-                false
-            }
+            false
         }
         if (!leftOk) return onDone("左侧应用启动失败")
 
+        // 第二步：右侧带相邻标记启动，由系统把它放进旁边，分隔条由系统提供
         Handler(Looper.getMainLooper()).postDelayed({
             rightIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             rightIntent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT)
-            val secondary = ActivityOptions.makeBasic()
-            trySetWindowingMode(secondary, WM_SPLIT_SECONDARY)
             try {
-                ctx.startActivity(rightIntent, secondary.toBundle())
-                onDone("已进入系统分屏，拖动中间分隔条可改比例")
+                ctx.startActivity(rightIntent)
+                onDone("已请求系统分屏，拖动中间把手可改比例")
             } catch (_: Throwable) {
                 try {
                     ctx.startActivity(rightIntent)
-                    onDone("右侧已全屏打开；可长按按钮改用自由窗口模式")
+                    onDone("右侧已全屏打开；可长按按钮改用自由窗口")
                 } catch (_: Throwable) {
                     onDone("右侧应用启动失败")
                 }

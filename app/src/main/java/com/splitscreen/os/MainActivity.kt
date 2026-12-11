@@ -115,7 +115,22 @@ class MainActivity : Activity() {
 
         refreshPanes()
         refreshFooter()
-        loadApps { }
+        loadApps { startWizard() }
+    }
+
+    /**
+     * 第一步先选应用：左边没选就先选左，选完自动接着选右，
+     * 两边都选好后直接进入分屏。
+     */
+    private fun startWizard() {
+        when {
+            leftPkg == null -> showPickerSequential(LEFT)
+            rightPkg == null -> showPickerSequential(RIGHT)
+        }
+    }
+
+    private fun showPickerSequential(side: Int) {
+        loadApps { list -> showPicker(side, list, sequential = true) }
     }
 
     override fun onResume() {
@@ -222,7 +237,7 @@ class MainActivity : Activity() {
         loadApps { list -> showPicker(side, list) }
     }
 
-    private fun showPicker(side: Int, list: List<InstalledApp>) {
+    private fun showPicker(side: Int, list: List<InstalledApp>, sequential: Boolean = false) {
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(MP, (resources.displayMetrics.heightPixels * 0.55).toInt())
         }
@@ -248,11 +263,25 @@ class MainActivity : Activity() {
             column.addView(row(app.icon, app.label, app.packageName) {
                 setSide(side, app.packageName)
                 close()
+                if (sequential) {
+                    handler.postDelayed({
+                        if (side == LEFT && rightPkg == null) {
+                            showPickerSequential(RIGHT)
+                        } else if (leftPkg != null && rightPkg != null) {
+                            startSplit(false)
+                        }
+                    }, 250)
+                }
             })
         }
 
+        val step = if (sequential) {
+            if (side == LEFT) "第 1 步 · 左侧应用" else "第 2 步 · 右侧应用"
+        } else {
+            if (side == LEFT) "左侧应用" else "右侧应用"
+        }
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(if (side == LEFT) "左侧应用" else "右侧应用")
+            .setTitle(step)
             .setView(scroll)
             .setNegativeButton("取消", null)
             .create()
