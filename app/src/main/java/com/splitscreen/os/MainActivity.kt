@@ -102,7 +102,7 @@ class MainActivity : Activity() {
             layoutParams = FrameLayout.LayoutParams(WC, WC, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
                 bottomMargin = 6.dp(this@MainActivity)
             }
-            setOnClickListener { showForceHelp() }
+            setOnClickListener { onFooterClick() }
         }
 
         val root = FrameLayout(this).apply {
@@ -123,6 +123,11 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // 回到本界面时收起悬浮条，避免和界面内分隔条重复
+        try {
+            OverlayService.stop(this)
+        } catch (_: Throwable) {
+        }
         refreshFooter()
     }
 
@@ -163,39 +168,35 @@ class MainActivity : Activity() {
         val r = rightPkg
         if (l == null || r == null || !launchedLeft || !launchedRight) return
         handler.postDelayed({
-            AppLauncher.startBoth(this, l, halfBounds(true), r, halfBounds(false)) { ok ->
+            AppLauncher.launchPair(this, l, halfBounds(true), r, halfBounds(false)) { ok ->
                 if (!ok) toast("重排未完成，系统可能锁定了窗口尺寸")
             }
         }, 150)
     }
 
     /* ---------------- 整屏坐标 ---------------- */
-    private fun screenBounds(): Rect {
-        @Suppress("DEPRECATION")
-        val dm = android.util.DisplayMetrics().also {
-            windowManager.defaultDisplay.getRealMetrics(it)
-        }
-        return Rect(0, 0, dm.widthPixels, dm.heightPixels)
-    }
-
-    /** 左/右半屏的绝对坐标，不含任何内缩 */
-    private fun halfBounds(left: Boolean): Rect {
-        val b = screenBounds()
-        val split = (b.width() * ratio).toInt()
-        return if (left) {
-            Rect(b.left, b.top, b.left + split, b.bottom)
-        } else {
-            Rect(b.left + split, b.top, b.right, b.bottom)
-        }
-    }
+    private fun halfBounds(left: Boolean): Rect = AppLauncher.boundsFor(this, ratio, left)
 
     /* ---------------- 启动 ---------------- */
     private fun launchPane(index: Int) {
         val pkg = (if (index == LEFT_SIDE) leftPkg else rightPkg) ?: return
-        val ok = AppLauncher.launchInBounds(this, pkg, halfBounds(index == LEFT_SIDE))
+        val ok = AppLauncher.launchOne(this, pkg, halfBounds(index == LEFT_SIDE))
         if (index == LEFT_SIDE) launchedLeft = ok else launchedRight = ok
         if (!ok) toast("启动失败")
         refreshPanes()
+        startOverlayIfPossible()
+    }
+
+    /** 应用盖住界面后，靠悬浮分隔条继续调整比例 */
+    private fun startOverlayIfPossible() {
+        if (android.provider.Settings.canDrawOverlays(this)) {
+            try {
+                OverlayService.start(this)
+            } catch (_: Throwable) {
+            }
+        } else {
+            refreshFooter()
+        }
     }
 
     /* ---------------- 状态 ---------------- */
@@ -205,12 +206,23 @@ class MainActivity : Activity() {
     }
 
     private fun refreshFooter() {
-        val ready = ForceSplit.isForced(this) && ForceSplit.isImmersiveForced(this)
-        footer.visibility = if (ready) View.GONE else View.VISIBLE
-        footer.text = if (ForceSplit.isForced(this)) {
-            "强制全屏未开启 · 点此去掉顶部留白"
-        } else {
-            "强制分屏未开启 · 点此授权"
+        val forced = ForceSplit.isForced(this)
+        val immersive = ForceSplit.isImmersiveForced(this)
+        val overlay = android.provider.Settings.canDrawOverlays(this)
+        when {
+            !forced -> {
+                footer.visibility = View.VISIBLE
+                footer.text = "强制分屏未开启 · 点此授权"
+            }
+            !immersive -> {
+                footer.visibility = View.VISIBLE
+                footer.text = "强制全屏未开启 · 点此去掉顶部留白"
+            }
+            !overlay && launchedLeft && launchedRight -> {
+                footer.visibility = View.VISIBLE
+                footer.text = "开启悬浮调节 · 让分隔条浮在应用上方"
+            }
+            else -> footer.visibility = View.GONE
         }
     }
 
@@ -226,6 +238,30 @@ class MainActivity : Activity() {
             .putString(if (side == 0) "left" else "right", pkg)
             .apply()
         refreshPanes()
+    }
+
+    private fun onFooterClick() {
+        val forced = ForceSplit.isForced(this)
+        val immersive = ForceSplit.isImmersiveForced(this)
+        when {
+            !forced || !immersive -> showForceHelp()
+            !android.provider.Settings.canDrawOverlays(this) -> {
+                toast("请允许「显示在其他应用上层」，用于悬浮分隔条")
+                try {
+                    startActivity(
+                        android.content.Intent(
+                            android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            android.net.Uri.parse("package:$packageName")
+                        )
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+            else -> {
+                startOverlayIfPossible()
+                toast("悬浮分隔条已启动，拖动后自动重排")
+            }
+        }
     }
 
     private fun showForceHelp() {
