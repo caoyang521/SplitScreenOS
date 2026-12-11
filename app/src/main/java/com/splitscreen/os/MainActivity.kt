@@ -2,7 +2,8 @@ package com.splitscreen.os
 
 import android.app.Activity
 import android.app.AlertDialog
-import android.graphics.Rect
+import android.content.Context
+import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Handler
@@ -14,37 +15,144 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import com.splitscreen.os.apps.AppLauncher
 import com.splitscreen.os.apps.InstalledApp
 import com.splitscreen.os.apps.InstalledApps
 import com.splitscreen.os.util.*
 
 /**
- * 极简车机分屏：左右两个窗口铺满全屏。
- * 每个窗口可选择一个已安装应用，点 ▶ 打开；中间分隔条可拖动，双击恢复 50/50。
+ * 分屏启动器：选好左右两个已安装应用，一键让它们在同一屏幕并排铺满。
  */
 class MainActivity : Activity() {
-
-    private lateinit var split: SplitLayout
 
     private var apps: List<InstalledApp> = emptyList()
     private var loading = false
     private var onLoaded: ((List<InstalledApp>) -> Unit)? = null
     private val handler = Handler(Looper.getMainLooper())
 
+    private var leftPkg: String? = null
+    private var rightPkg: String? = null
+
+    private lateinit var leftCard: AppCard
+    private lateinit var rightCard: AppCard
+    private lateinit var startButton: TextView
+    private lateinit var tipView: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         immersive()
 
-        split = SplitLayout(this).apply {
-            panes.forEachIndexed { i, pane ->
-                pane.onPickApp = { pick(i) }
-                pane.onOpenApp = { openApp(i) }
+        val prefs = getSharedPreferences("split", MODE_PRIVATE)
+        leftPkg = prefs.getString("left", null)
+        rightPkg = prefs.getString("right", null)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(C_BG0)
+            pad(this@MainActivity, 18, 14, 18, 14)
+        }
+
+        root.addView(TextView(this).apply {
+            text = "分屏启动器"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 17f)
+            setTextColor(C_TEXT)
+            setTypeface(typeface, Typeface.BOLD)
+        })
+        root.addView(TextView(this).apply {
+            text = "选择左右两个应用，点开始后让它们在同一屏幕并排铺满"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTextColor(C_TEXT_DIM)
+            layoutParams = LinearLayout.LayoutParams(WC, WC).apply { topMargin = 3.dp(this@MainActivity) }
+        })
+
+        val cards = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(MP, 0, 1f).apply {
+                topMargin = 14.dp(this@MainActivity)
+                bottomMargin = 14.dp(this@MainActivity)
             }
         }
-        setContentView(split)
+        leftCard = AppCard(this, "左侧窗口").apply {
+            layoutParams = LinearLayout.LayoutParams(0, MP, 1f).apply { rightMargin = 7.dp(this@MainActivity) }
+            onPick = { pick(LEFT) }
+            onClear = { setSide(LEFT, null) }
+        }
+        rightCard = AppCard(this, "右侧窗口").apply {
+            layoutParams = LinearLayout.LayoutParams(0, MP, 1f).apply { leftMargin = 7.dp(this@MainActivity) }
+            onPick = { pick(RIGHT) }
+            onClear = { setSide(RIGHT, null) }
+        }
+        cards.addView(leftCard)
+        cards.addView(rightCard)
+        root.addView(cards)
 
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        actions.addView(TextView(this).apply {
+            text = "交换"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            setTextColor(C_TEXT)
+            gravity = Gravity.CENTER
+            pad(this@MainActivity, 18, 12, 18, 12)
+            background = roundedBg(C_PANEL2, 12, 1, C_STROKE)
+            layoutParams = LinearLayout.LayoutParams(WC, WC).apply { rightMargin = 10.dp(this@MainActivity) }
+            setOnClickListener {
+                val l = leftPkg
+                setSide(LEFT, rightPkg)
+                setSide(RIGHT, l)
+            }
+        })
+        startButton = TextView(this).apply {
+            text = "开始分屏"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            setTextColor(0xFF04121A.toInt())
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            pad(this@MainActivity, 0, 13, 0, 13)
+            background = gradientBg(intArrayOf(C_ACCENT, C_ACCENT2), 12)
+            layoutParams = LinearLayout.LayoutParams(0, WC, 1f)
+            setOnClickListener { startSplit() }
+        }
+        actions.addView(startButton)
+        root.addView(actions)
+
+        tipView = TextView(this).apply {
+            text = "点卡片选择应用 · 长按卡片清空\n${AppLauncher.capability(this@MainActivity)}"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            setTextColor(C_TEXT_FAINT)
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(MP, WC).apply { topMargin = 10.dp(this@MainActivity) }
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("本机多窗口能力")
+                    .setMessage(AppLauncher.capability(this@MainActivity) + "\n\n若开始分屏后仍是先后全屏打开，说明该车机固件未开放第三方并排分屏。")
+                    .setPositiveButton("知道了", null)
+                    .show()
+            }
+        }
+        root.addView(tipView)
+
+        setContentView(root)
+        refreshCards()
         loadApps { }
+    }
+
+    /* ---------------- 卡片状态 ---------------- */
+    private fun refreshCards() {
+        leftCard.setApp(leftPkg)
+        rightCard.setApp(rightPkg)
+        startButton.alpha = if (leftPkg != null && rightPkg != null) 1f else 0.55f
+    }
+
+    private fun setSide(side: Int, pkg: String?) {
+        if (side == LEFT) leftPkg = pkg else rightPkg = pkg
+        getSharedPreferences("split", MODE_PRIVATE).edit()
+            .putString(if (side == LEFT) "left" else "right", pkg)
+            .apply()
+        refreshCards()
     }
 
     /* ---------------- 应用列表 ---------------- */
@@ -70,15 +178,15 @@ class MainActivity : Activity() {
         }.start()
     }
 
-    /* ---------------- 选择应用 ---------------- */
-    private fun pick(index: Int) {
-        loadApps { list -> showPicker(index, list) }
+    private fun pick(side: Int) {
+        loadApps { list -> showPicker(side, list) }
     }
 
-    private fun showPicker(index: Int, list: List<InstalledApp>) {
+    private fun showPicker(side: Int, list: List<InstalledApp>) {
         val scroll = ScrollView(this).apply {
-            isFillViewport = true
-            layoutParams = LinearLayout.LayoutParams(MP, (resources.displayMetrics.heightPixels * 0.55).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                MP, (resources.displayMetrics.heightPixels * 0.55).toInt()
+            )
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -89,16 +197,9 @@ class MainActivity : Activity() {
         var dialogRef: AlertDialog? = null
         fun close() = dialogRef?.dismiss()
 
-        if (split.getApp(index) != null) {
-            column.addView(row(null, "清空这个窗口", null, isDanger = true) {
-                split.setApp(index, null)
-                close()
-            })
-        }
-
         if (list.isEmpty()) {
             column.addView(TextView(this).apply {
-                text = "没有读取到已安装应用，请点右上角刷新后重试"
+                text = "没有读取到已安装应用"
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setTextColor(C_TEXT_FAINT)
                 pad(this@MainActivity, 10, 14, 10, 14)
@@ -107,14 +208,13 @@ class MainActivity : Activity() {
 
         for (app in list) {
             column.addView(row(app.icon, app.label, app.packageName) {
-                split.setApp(index, app.packageName)
+                setSide(side, app.packageName)
                 close()
-                handler.postDelayed({ openApp(index) }, 150)
             })
         }
 
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("选择应用 · 窗口 ${index + 1}")
+            .setTitle(if (side == LEFT) "选择左侧应用" else "选择右侧应用")
             .setView(scroll)
             .setNegativeButton("取消", null)
             .create()
@@ -132,7 +232,6 @@ class MainActivity : Activity() {
         icon: Drawable?,
         title: String,
         subtitle: String?,
-        isDanger: Boolean = false,
         onClick: () -> Unit
     ): View = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -143,7 +242,6 @@ class MainActivity : Activity() {
             background = roundedBg(0x14FFFFFF, 10)
             onClick()
         }
-
         if (icon != null) {
             addView(ImageView(this@MainActivity).apply {
                 setImageDrawable(icon)
@@ -152,18 +250,7 @@ class MainActivity : Activity() {
                     rightMargin = 12.dp(this@MainActivity)
                 }
             })
-        } else {
-            addView(TextView(this@MainActivity).apply {
-                text = "✕"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(if (isDanger) C_DANGER else C_TEXT_DIM)
-                gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(34.dp(this@MainActivity), 34.dp(this@MainActivity)).apply {
-                    rightMargin = 12.dp(this@MainActivity)
-                }
-            })
         }
-
         val texts = LinearLayout(this@MainActivity).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, WC, 1f)
@@ -171,7 +258,7 @@ class MainActivity : Activity() {
         texts.addView(TextView(this@MainActivity).apply {
             text = title
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            setTextColor(if (isDanger) C_DANGER else C_TEXT)
+            setTextColor(C_TEXT)
             setSingleLine()
         })
         if (subtitle != null) {
@@ -185,18 +272,26 @@ class MainActivity : Activity() {
         addView(texts)
     }
 
-    /* ---------------- 打开应用 ---------------- */
-    private fun openApp(index: Int) {
-        val pkg = split.getApp(index) ?: return
-        val pane = split.panes[index]
-        val loc = IntArray(2)
-        pane.getLocationOnScreen(loc)
-        val bounds = Rect(loc[0], loc[1], loc[0] + pane.width, loc[1] + pane.height)
-        val result = AppLauncher.launch(this, pkg, bounds)
-        pane.reportLaunch(result)
+    /* ---------------- 开始分屏 ---------------- */
+    private fun startSplit() {
+        val l = leftPkg
+        val r = rightPkg
+        if (l == null || r == null) {
+            Toast.makeText(this, "请先选好左右两个应用", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (l == r) {
+            Toast.makeText(this, "左右不能是同一个应用", Toast.LENGTH_SHORT).show()
+            return
+        }
+        startButton.isEnabled = false
+        AppLauncher.startSplit(this, l, r) { msg ->
+            startButton.isEnabled = true
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+        }
     }
 
-    /* ---------------- 全屏沉浸 ---------------- */
+    /* ---------------- 沉浸 ---------------- */
     private fun immersive() {
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (
@@ -212,5 +307,71 @@ class MainActivity : Activity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) immersive()
+    }
+
+    /* ---------------- 应用卡片 ---------------- */
+    private class AppCard(context: Context, private val caption: String) : LinearLayout(context) {
+
+        var onPick: (() -> Unit)? = null
+        var onClear: (() -> Unit)? = null
+
+        private val iconView = ImageView(context)
+        private val nameView = TextView(context)
+
+        init {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER
+            background = roundedBg(C_PANEL, 14, 1, C_STROKE)
+            isClickable = true
+            setOnClickListener { onPick?.invoke() }
+            setOnLongClickListener {
+                onClear?.invoke()
+                true
+            }
+
+            addView(TextView(context).apply {
+                text = caption
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                setTextColor(C_ACCENT)
+                gravity = Gravity.CENTER
+            })
+            iconView.apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LayoutParams(56.dp(context), 56.dp(context)).apply {
+                    topMargin = 10.dp(context)
+                }
+            }
+            addView(iconView)
+            nameView.apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                setTextColor(C_TEXT)
+                setTypeface(typeface, Typeface.BOLD)
+                gravity = Gravity.CENTER
+                setSingleLine()
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LayoutParams(MP, WC).apply { topMargin = 8.dp(context) }
+            }
+            addView(nameView)
+        }
+
+        fun setApp(pkg: String?) {
+            if (pkg == null) {
+                iconView.setImageDrawable(null)
+                iconView.background = roundedBg(0x14FFFFFF, 28)
+                nameView.text = "点击选择应用"
+                nameView.setTextColor(C_TEXT_DIM)
+            } else {
+                val app = InstalledApps.resolve(context, pkg)
+                iconView.background = null
+                iconView.setImageDrawable(app?.icon)
+                nameView.text = app?.label ?: pkg
+                nameView.setTextColor(C_TEXT)
+            }
+        }
+    }
+
+    private companion object {
+        const val LEFT = 0
+        const val RIGHT = 1
     }
 }
