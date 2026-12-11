@@ -123,11 +123,12 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        // 回到本界面时收起悬浮条，避免和界面内分隔条重复
+        // 回到本界面时收起悬浮条，并把状态栏还给系统
         try {
             OverlayService.stop(this)
         } catch (_: Throwable) {
         }
+        ForceSplit.restoreImmersive(this)
         refreshFooter()
     }
 
@@ -180,11 +181,19 @@ class MainActivity : Activity() {
     /* ---------------- 启动 ---------------- */
     private fun launchPane(index: Int) {
         val pkg = (if (index == LEFT_SIDE) leftPkg else rightPkg) ?: return
+        applyScopedImmersive()
         val ok = AppLauncher.launchOne(this, pkg, halfBounds(index == LEFT_SIDE))
         if (index == LEFT_SIDE) launchedLeft = ok else launchedRight = ok
         if (!ok) toast("启动失败")
         refreshPanes()
+        refreshFooter()
         startOverlayIfPossible()
+    }
+
+    /** 只对参与分屏的应用关闭状态栏，桌面不受影响 */
+    private fun applyScopedImmersive() {
+        val pkgs = listOfNotNull(leftPkg, rightPkg, packageName)
+        ForceSplit.applyImmersiveScoped(this, pkgs)
     }
 
     /** 应用盖住界面后，靠悬浮分隔条继续调整比例 */
@@ -207,16 +216,11 @@ class MainActivity : Activity() {
 
     private fun refreshFooter() {
         val forced = ForceSplit.isForced(this)
-        val immersive = ForceSplit.isImmersiveForced(this)
         val overlay = android.provider.Settings.canDrawOverlays(this)
         when {
             !forced -> {
                 footer.visibility = View.VISIBLE
                 footer.text = "强制分屏未开启 · 点此授权"
-            }
-            !immersive -> {
-                footer.visibility = View.VISIBLE
-                footer.text = "强制全屏未开启 · 点此去掉顶部留白"
             }
             !overlay && launchedLeft && launchedRight -> {
                 footer.visibility = View.VISIBLE
@@ -242,9 +246,8 @@ class MainActivity : Activity() {
 
     private fun onFooterClick() {
         val forced = ForceSplit.isForced(this)
-        val immersive = ForceSplit.isImmersiveForced(this)
         when {
-            !forced || !immersive -> showForceHelp()
+            !forced -> showForceHelp()
             !android.provider.Settings.canDrawOverlays(this) -> {
                 toast("请允许「显示在其他应用上层」，用于悬浮分隔条")
                 try {
@@ -266,17 +269,18 @@ class MainActivity : Activity() {
 
     private fun showForceHelp() {
         val forced = ForceSplit.isForced(this)
-        val immersive = ForceSplit.isImmersiveForced(this)
-        val state = when {
-            forced && immersive -> "强制分屏：已开启\n强制全屏：已开启"
-            forced -> "强制分屏：已开启\n强制全屏：未开启（顶部仍会有状态栏留白）"
-            else -> "强制分屏：未开启"
-        }
+        val state = if (forced) "强制分屏：已开启" else "强制分屏：未开启"
         val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("强制分屏 / 强制全屏")
-            .setMessage(if (forced && immersive) state else "$state\n\n${ForceSplit.adbSteps}")
+            .setTitle("强制分屏设置")
+            .setMessage(
+                if (forced) {
+                    "$state\n\n开始分屏时会自动隐藏这两个应用的状态栏，回到桌面后系统状态栏会自动恢复。"
+                } else {
+                    "$state\n\n${ForceSplit.adbSteps}"
+                }
+            )
             .setPositiveButton("关闭", null)
-        if (ForceSplit.hasPermission(this) && !(forced && immersive)) {
+        if (ForceSplit.hasPermission(this) && !forced) {
             builder.setNeutralButton("一键开启") { _, _ ->
                 val msg = ForceSplit.enable(this)
                 refreshFooter()

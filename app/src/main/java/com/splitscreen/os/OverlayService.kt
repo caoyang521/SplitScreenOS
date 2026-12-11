@@ -15,6 +15,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
 import com.splitscreen.os.apps.AppLauncher
+import com.splitscreen.os.apps.ForceSplit
 import com.splitscreen.os.util.*
 
 /**
@@ -54,8 +55,13 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        ratio = getSharedPreferences("split", MODE_PRIVATE)
-            .getFloat("ratio", 0.5f).coerceIn(0.15f, 0.85f)
+        val prefs = getSharedPreferences("split", MODE_PRIVATE)
+        ratio = prefs.getFloat("ratio", 0.5f).coerceIn(0.15f, 0.85f)
+        // 仅在分屏的两个应用上隐藏状态栏，桌面保持原样
+        ForceSplit.applyImmersiveScoped(
+            this,
+            listOfNotNull(prefs.getString("left", null), prefs.getString("right", null))
+        )
         screenW = AppLauncher.screenBounds(this).width()
         startForegroundCompat()
         addBar()
@@ -170,6 +176,8 @@ class OverlayService : Service() {
             }
         }
         bar = null
+        // 退出分屏，把状态栏还给系统
+        ForceSplit.restoreImmersive(this)
         super.onDestroy()
     }
 
