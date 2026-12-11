@@ -60,7 +60,7 @@ class SplitLayout(context: Context) : ViewGroup(context) {
     fun paneCount(): Int = mode.paneCount
 
     fun setMode(newMode: Mode) {
-        val oldApps = panes.map { it.appId }
+        val oldApps = panes.map { it.contentSpec }
         applyMode(newMode, oldApps)
     }
 
@@ -73,7 +73,7 @@ class SplitLayout(context: Context) : ViewGroup(context) {
                 paneIndex = index
                 onSwap = { onRequestPicker?.invoke(this.paneIndex) }
                 onClose = {
-                    setPaneApp(this.paneIndex, null)
+                    setPaneContent(this.paneIndex, null)
                     onPaneFocused?.invoke(this.paneIndex)
                 }
                 setOnClickListener { onPaneFocused?.invoke(this.paneIndex) }
@@ -85,7 +85,7 @@ class SplitLayout(context: Context) : ViewGroup(context) {
             val pane = panes[i]
             pane.paneIndex = i
             val app = oldApps?.getOrNull(i)
-            pane.setApp(app)
+            pane.setContent(app)
             addView(pane)
         }
         ratios = defaultRatios(newMode)
@@ -104,11 +104,11 @@ class SplitLayout(context: Context) : ViewGroup(context) {
         requestLayout(); invalidate()
     }
 
-    fun setPaneApp(index: Int, appId: String?) {
-        panes.getOrNull(index)?.setApp(appId)
+    fun setPaneContent(index: Int, spec: String?) {
+        panes.getOrNull(index)?.setContent(spec)
     }
 
-    fun getPaneApp(index: Int): String? = panes.getOrNull(index)?.appId
+    fun getPaneContent(index: Int): String? = panes.getOrNull(index)?.contentSpec
 
     /** 屏幕坐标命中的窗口 */
     fun paneAt(screenX: Float, screenY: Float): PaneView? {

@@ -13,7 +13,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import com.splitscreen.os.util.*
 
-data class AppDef(
+data class WidgetDef(
     val id: String,
     val name: String,
     val emoji: String,
@@ -567,17 +567,17 @@ private fun buildVideo(ctx: Context): View {
 }
 
 /* ---------- 注册表 ---------- */
-object Apps {
-    val all: List<AppDef> = listOf(
-        AppDef("nav", "导航", "🗺", intArrayOf(0xFF1B9BD1.toInt(), 0xFF0E5F86.toInt())) { buildNav(it) },
-        AppDef("music", "音乐", "🎵", intArrayOf(C_ACCENT2, C_ACCENT)) { buildMusic(it) },
-        AppDef("climate", "空调", "❄", intArrayOf(0xFF4FC3F7.toInt(), 0xFF0288D1.toInt())) { buildClimate(it) },
-        AppDef("phone", "电话", "📞", intArrayOf(C_OK, 0xFF1A9D5C.toInt())) { buildPhone(it) },
-        AppDef("radio", "电台", "📻", intArrayOf(0xFFFF9A6F.toInt(), 0xFFE65100.toInt())) { buildRadio(it) },
-        AppDef("vehicle", "车辆", "🚗", intArrayOf(0xFF5F6B7D.toInt(), 0xFF2B3340.toInt())) { buildVehicle(it) },
-        AppDef("video", "影音", "🎬", intArrayOf(0xFFFF6B9D.toInt(), 0xFFB71C5C.toInt())) { buildVideo(it) },
-        AppDef("settings", "设置", "⚙", intArrayOf(0xFF90A4AE.toInt(), 0xFF455A64.toInt())) { buildSettings(it) }
+object Widgets {
+    val all: List<WidgetDef> = listOf(
+        WidgetDef("nav", "导航", "🗺", intArrayOf(0xFF1B9BD1.toInt(), 0xFF0E5F86.toInt())) { buildNav(it) },
+        WidgetDef("music", "音乐", "🎵", intArrayOf(C_ACCENT2, C_ACCENT)) { buildMusic(it) },
+        WidgetDef("climate", "空调", "❄", intArrayOf(0xFF4FC3F7.toInt(), 0xFF0288D1.toInt())) { buildClimate(it) },
+        WidgetDef("phone", "电话", "📞", intArrayOf(C_OK, 0xFF1A9D5C.toInt())) { buildPhone(it) },
+        WidgetDef("radio", "电台", "📻", intArrayOf(0xFFFF9A6F.toInt(), 0xFFE65100.toInt())) { buildRadio(it) },
+        WidgetDef("vehicle", "车辆", "🚗", intArrayOf(0xFF5F6B7D.toInt(), 0xFF2B3340.toInt())) { buildVehicle(it) },
+        WidgetDef("video", "影音", "🎬", intArrayOf(0xFFFF6B9D.toInt(), 0xFFB71C5C.toInt())) { buildVideo(it) },
+        WidgetDef("settings", "设置", "⚙", intArrayOf(0xFF90A4AE.toInt(), 0xFF455A64.toInt())) { buildSettings(it) }
     )
     private val byId = all.associateBy { it.id }
-    fun get(id: String): AppDef? = byId[id]
+    fun get(id: String): WidgetDef? = byId[id]
 }
