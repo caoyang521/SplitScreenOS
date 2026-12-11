@@ -2,9 +2,11 @@
 <resources>
     <style name="Theme.SplitScreen" parent="@android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/bg0</item>
+        <item name="android:windowFullscreen">true</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
         <item name="android:windowTranslucentStatus">true</item>
         <item name="android:windowTranslucentNavigation">true</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>

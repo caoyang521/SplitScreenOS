@@ -6,6 +6,7 @@ import android.content.Context
 import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,6 +14,9 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -26,8 +30,8 @@ import com.splitscreen.os.apps.InstalledApps
 import com.splitscreen.os.util.*
 
 /**
- * 强制双栏分屏：左右各占一半，中间分隔条可拖动调整比例。
- * 不分模式、不做能力判断，统一按指定区域强制启动应用。
+ * 整屏对半：一块屏幕从正中间切成左右两半，无外边距、无标题栏。
+ * 中间 10dp 细条可拖动改比例；应用启动坐标取整屏的一半，不含任何内缩。
  */
 class MainActivity : Activity() {
 
@@ -42,87 +46,72 @@ class MainActivity : Activity() {
     private var launchedLeft = false
     private var launchedRight = false
 
-    private lateinit var paneRow: LinearLayout
+    private lateinit var row: LinearLayout
     private lateinit var leftPane: Pane
     private lateinit var rightPane: Pane
     private lateinit var divider: FrameLayout
+    private lateinit var dividerLine: View
     private lateinit var footer: TextView
 
     private val rowLocation = IntArray(2)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        immersive()
+        fullscreen()
 
         val prefs = getSharedPreferences("split", MODE_PRIVATE)
         leftPkg = prefs.getString("left", null)
         rightPkg = prefs.getString("right", null)
-        ratio = prefs.getFloat("ratio", 0.5f).coerceIn(0.2f, 0.8f)
+        ratio = prefs.getFloat("ratio", 0.5f).coerceIn(0.15f, 0.85f)
 
-        paneRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setBackgroundColor(C_BG0)
-            layoutParams = LinearLayout.LayoutParams(MP, 0, 1f).apply {
-                setMargins(6.dp(this@MainActivity), 6.dp(this@MainActivity), 6.dp(this@MainActivity), 0)
-            }
-        }
-        leftPane = Pane(this, "左").apply {
+        leftPane = Pane(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, MP, ratio)
-            onPick = { pick(LEFT) }
-            onOpen = { launchLeft() }
-            onClear = { setSide(LEFT, null) }
+            onPick = { pick(0) }
+            onOpen = { launchPane(0) }
+            onClear = { setSide(0, null) }
         }
-        rightPane = Pane(this, "右").apply {
+        rightPane = Pane(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, MP, 1f - ratio)
-            onPick = { pick(RIGHT) }
-            onOpen = { launchRight() }
-            onClear = { setSide(RIGHT, null) }
+            onPick = { pick(1) }
+            onOpen = { launchPane(1) }
+            onClear = { setSide(1, null) }
+        }
+        dividerLine = View(this).apply {
+            layoutParams = FrameLayout.LayoutParams(2.dp(this@MainActivity), MP, Gravity.CENTER)
+            setBackgroundColor(0x40FFFFFF)
         }
         divider = FrameLayout(this).apply {
-            layoutParams = LinearLayout.LayoutParams(16.dp(this@MainActivity), MP)
-            addView(View(this@MainActivity).apply {
-                layoutParams = FrameLayout.LayoutParams(4.dp(this@MainActivity), 72.dp(this@MainActivity), Gravity.CENTER)
-                background = roundedBg(0x66FFFFFF, 2)
-            })
+            layoutParams = LinearLayout.LayoutParams(12.dp(this@MainActivity), MP)
+            addView(dividerLine)
             setOnTouchListener(dividerTouch())
         }
-        paneRow.addView(leftPane)
-        paneRow.addView(divider)
-        paneRow.addView(rightPane)
+        row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(leftPane)
+            addView(divider)
+            addView(rightPane)
+        }
 
         footer = TextView(this).apply {
-            text = "拖动中间分隔条调整比例 · 松手自动重排"
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-            setTextColor(C_TEXT_FAINT)
+            text = "强制分屏未开启 · 点此授权"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
+            setTextColor(0xCCFFB547.toInt())
             gravity = Gravity.CENTER
-            layoutParams = LinearLayout.LayoutParams(MP, WC).apply {
-                topMargin = 6.dp(this@MainActivity)
+            pad(this@MainActivity, 10, 4, 10, 4)
+            background = roundedBg(0x99000000.toInt(), 6)
+            layoutParams = FrameLayout.LayoutParams(WC, WC, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
                 bottomMargin = 6.dp(this@MainActivity)
             }
-            setOnClickListener {
-                AlertDialog.Builder(this@MainActivity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle("强制分屏状态")
-                    .setMessage(
-                        if (ForceSplit.isForced(this@MainActivity)) {
-                            "已开启系统级强制可调整大小，应用会被强制放进左右两半。\n\n若某个应用仍然独占全屏，说明它自身写死了全屏布局。"
-                        } else {
-                            ForceSplit.adbSteps
-                        }
-                    )
-                    .setPositiveButton("知道了", null)
-                    .show()
-            }
+            setOnClickListener { showForceHelp() }
         }
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = FrameLayout(this).apply {
             setBackgroundColor(C_BG0)
-            addView(paneRow)
-            addView(footer)
         }
+        root.addView(row, FrameLayout.LayoutParams(MP, MP))
+        root.addView(footer)
         setContentView(root)
 
-        // 有权限就静默把强制开关写进去
         if (ForceSplit.hasPermission(this) && !ForceSplit.isForced(this)) {
             ForceSplit.enable(this)
         }
@@ -137,24 +126,21 @@ class MainActivity : Activity() {
         refreshFooter()
     }
 
-    /* ---------------- 分隔条拖动 ---------------- */
+    /* ---------------- 分隔条 ---------------- */
     private fun dividerTouch(): View.OnTouchListener = View.OnTouchListener { view, e ->
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                view.parent.requestDisallowInterceptTouchEvent(true)
-                paneRow.getLocationOnScreen(rowLocation)
+                dividerLine.setBackgroundColor(C_ACCENT)
+                row.getLocationOnScreen(rowLocation)
                 true
             }
             MotionEvent.ACTION_MOVE -> {
-                val w = paneRow.width.toFloat()
-                if (w > 0f) {
-                    val r = ((e.rawX - rowLocation[0]) / w).coerceIn(0.2f, 0.8f)
-                    applyRatio(r)
-                }
+                val w = row.width.toFloat()
+                if (w > 0f) applyRatio(((e.rawX - rowLocation[0]) / w).coerceIn(0.15f, 0.85f))
                 true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                view.parent.requestDisallowInterceptTouchEvent(false)
+                dividerLine.setBackgroundColor(0x40FFFFFF)
                 getSharedPreferences("split", MODE_PRIVATE).edit().putFloat("ratio", ratio).apply()
                 relayoutIfLaunched()
                 true
@@ -170,63 +156,67 @@ class MainActivity : Activity() {
         (rightPane.layoutParams as LinearLayout.LayoutParams).weight = 1f - ratio
         leftPane.requestLayout()
         rightPane.requestLayout()
-        refreshFooter()
     }
 
-    /** 松手后按新比例把两个应用重新摆好 */
     private fun relayoutIfLaunched() {
         val l = leftPkg
         val r = rightPkg
         if (l == null || r == null || !launchedLeft || !launchedRight) return
         handler.postDelayed({
-            paneRow.post {
-                val leftBounds = boundsOf(leftPane)
-                val rightBounds = boundsOf(rightPane)
-                AppLauncher.startBoth(this, l, leftBounds, r, rightBounds) { ok ->
-                    if (!ok) toast("重排未完全成功，设备可能限制了窗口大小")
-                }
+            AppLauncher.startBoth(this, l, halfBounds(true), r, halfBounds(false)) { ok ->
+                if (!ok) toast("重排未完成，系统可能锁定了窗口尺寸")
             }
-        }, 120)
+        }, 150)
     }
 
-    private fun boundsOf(view: View): Rect {
-        val loc = IntArray(2)
-        view.getLocationOnScreen(loc)
-        return Rect(loc[0], loc[1], loc[0] + view.width, loc[1] + view.height)
+    /* ---------------- 整屏坐标 ---------------- */
+    private fun screenBounds(): Rect {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                return windowManager.currentWindowMetrics.bounds
+            } catch (_: Throwable) {
+            }
+        }
+        @Suppress("DEPRECATION")
+        val dm = android.util.DisplayMetrics().also {
+            windowManager.defaultDisplay.getRealMetrics(it)
+        }
+        return Rect(0, 0, dm.widthPixels, dm.heightPixels)
+    }
+
+    /** 左/右半屏的绝对坐标，不含任何内缩 */
+    private fun halfBounds(left: Boolean): Rect {
+        val b = screenBounds()
+        val split = (b.width() * ratio).toInt()
+        return if (left) {
+            Rect(b.left, b.top, b.left + split, b.bottom)
+        } else {
+            Rect(b.left + split, b.top, b.right, b.bottom)
+        }
     }
 
     /* ---------------- 启动 ---------------- */
-    private fun launchLeft() {
-        val pkg = leftPkg ?: return
-        val ok = AppLauncher.launchInBounds(this, pkg, boundsOf(leftPane))
-        launchedLeft = ok
-        if (!ok) toast("左侧应用启动失败")
+    private fun launchPane(index: Int) {
+        val pkg = (if (index == LEFT_SIDE) leftPkg else rightPkg) ?: return
+        val ok = AppLauncher.launchInBounds(this, pkg, halfBounds(index == LEFT_SIDE))
+        if (index == LEFT_SIDE) launchedLeft = ok else launchedRight = ok
+        if (!ok) toast("启动失败")
         refreshPanes()
     }
 
-    private fun launchRight() {
-        val pkg = rightPkg ?: return
-        val ok = AppLauncher.launchInBounds(this, pkg, boundsOf(rightPane))
-        launchedRight = ok
-        if (!ok) toast("右侧应用启动失败")
-        refreshPanes()
-    }
-
-    /* ---------------- 卡片/面板状态 ---------------- */
+    /* ---------------- 状态 ---------------- */
     private fun refreshPanes() {
         leftPane.bind(leftPkg, launchedLeft)
         rightPane.bind(rightPkg, launchedRight)
     }
 
     private fun refreshFooter() {
-        val p = (ratio * 100).toInt()
-        val base = "左 $p% / 右 ${100 - p}% · 拖动分隔条松手自动重排"
-        footer.text = if (ForceSplit.isForced(this)) base else "$base\n强制分屏未开启，点此查看 ADB 授权"
-        footer.setTextColor(if (ForceSplit.isForced(this)) C_TEXT_FAINT else C_WARN)
+        val forced = ForceSplit.isForced(this)
+        footer.visibility = if (forced) View.GONE else View.VISIBLE
     }
 
     private fun setSide(side: Int, pkg: String?) {
-        if (side == LEFT) {
+        if (side == 0) {
             leftPkg = pkg
             launchedLeft = false
         } else {
@@ -234,9 +224,17 @@ class MainActivity : Activity() {
             launchedRight = false
         }
         getSharedPreferences("split", MODE_PRIVATE).edit()
-            .putString(if (side == LEFT) "left" else "right", pkg)
+            .putString(if (side == 0) "left" else "right", pkg)
             .apply()
         refreshPanes()
+    }
+
+    private fun showForceHelp() {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(if (ForceSplit.isForced(this)) "强制分屏已开启" else "开启强制分屏")
+            .setMessage(if (ForceSplit.isForced(this)) "系统已强制把任意应用当作可调整大小。" else ForceSplit.adbSteps)
+            .setPositiveButton("知道了", null)
+            .show()
     }
 
     /* ---------------- 应用列表 ---------------- */
@@ -292,12 +290,12 @@ class MainActivity : Activity() {
             column.addView(row(app.icon, app.label, app.packageName) {
                 setSide(side, app.packageName)
                 close()
-                if (side == LEFT) launchLeft() else launchRight()
+                launchPane(side)
             })
         }
 
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(if (side == LEFT) "选择左侧应用" else "选择右侧应用")
+            .setTitle(if (side == 0) "左半屏应用" else "右半屏应用")
             .setView(scroll)
             .setNegativeButton("取消", null)
             .create()
@@ -316,7 +314,6 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             pad(this@MainActivity, 8, 9, 8, 9)
-            background = roundedBg(0x00000000, 10)
             setOnClickListener {
                 background = roundedBg(0x14FFFFFF, 10)
                 onClick()
@@ -355,8 +352,19 @@ class MainActivity : Activity() {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
 
-    /* ---------------- 沉浸 ---------------- */
-    private fun immersive() {
+    /* ---------------- 全屏 ---------------- */
+    private fun fullscreen() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            window.insetsController?.let {
+                it.hide(WindowInsets.Type.systemBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (
             View.SYSTEM_UI_FLAG_LAYOUT_STABLE
@@ -370,153 +378,108 @@ class MainActivity : Activity() {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) immersive()
+        if (hasFocus) fullscreen()
     }
 
-    /* ---------------- 单栏面板 ---------------- */
-    private class Pane(context: Context, private val caption: String) : LinearLayout(context) {
+    /* ---------------- 单半屏 ---------------- */
+    private class Pane(context: Context) : FrameLayout(context) {
 
         var onPick: (() -> Unit)? = null
         var onOpen: (() -> Unit)? = null
         var onClear: (() -> Unit)? = null
 
+        private val content = LinearLayout(context)
         private val iconView = ImageView(context)
-        private val nameView: TextView
-        private val headName: TextView
-        private val body: FrameLayout
-        private val emptyView: LinearLayout
+        private val nameView = TextView(context)
+        private val hintView = TextView(context)
+        private val emptyTitle = TextView(context)
+        private val switchChip = TextView(context)
 
         init {
-            orientation = VERTICAL
-            background = roundedBg(C_PANEL, 12, 1, C_STROKE)
+            setBackgroundColor(0xFF0A1218.toInt())
 
-            headName = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-                setTextColor(C_TEXT)
-                setTypeface(typeface, Typeface.BOLD)
-                setSingleLine()
-                ellipsize = android.text.TextUtils.TruncateAt.END
-                layoutParams = LayoutParams(0, WC, 1f)
+            content.orientation = LinearLayout.VERTICAL
+            content.gravity = Gravity.CENTER
+            content.layoutParams = LayoutParams(MP, MP)
+            content.isClickable = true
+            content.setOnClickListener { onOpen?.invoke() }
+            content.setOnLongClickListener {
+                onClear?.invoke()
+                true
             }
 
-            val head = LinearLayout(context).apply {
-                orientation = HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                pad(context, 10, 5, 8, 5)
-                setOnLongClickListener {
-                    onClear?.invoke()
-                    true
-                }
-            }
-            head.addView(TextView(context).apply {
-                text = caption
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-                setTextColor(C_ACCENT)
-                pad(context, 0, 0, 6, 0)
-            })
-            head.addView(headName)
-            head.addView(TextView(context).apply {
-                text = "换"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            emptyTitle.apply {
+                text = "＋ 选择应用"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 setTextColor(C_TEXT_DIM)
                 gravity = Gravity.CENTER
-                pad(context, 8, 4, 8, 4)
-                background = roundedBg(0x14FFFFFF, 8)
-                setOnClickListener { onPick?.invoke() }
-            })
-            addView(head)
-            addView(View(context).apply {
-                layoutParams = LayoutParams(MP, 1.dp(context))
-                setBackgroundColor(C_STROKE)
-            })
-
-            body = FrameLayout(context).apply {
-                layoutParams = LayoutParams(MP, 0, 1f)
             }
-            addView(body)
-
-            nameView = TextView(context).apply {
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            iconView.apply {
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                layoutParams = LayoutParams(56.dp(context), 56.dp(context))
+            }
+            nameView.apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                 setTextColor(C_TEXT)
                 setTypeface(typeface, Typeface.BOLD)
                 gravity = Gravity.CENTER
-                setSingleLine()
-                ellipsize = android.text.TextUtils.TruncateAt.END
+                layoutParams = LayoutParams(MP, WC).apply { topMargin = 8.dp(context) }
+            }
+            hintView.apply {
+                text = "点击打开"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setTextColor(C_TEXT_FAINT)
+                gravity = Gravity.CENTER
+                layoutParams = LayoutParams(WC, WC).apply { topMargin = 4.dp(context) }
             }
 
-            emptyView = LinearLayout(context).apply {
-                orientation = VERTICAL
+            content.addView(emptyTitle)
+            content.addView(iconView)
+            content.addView(nameView)
+            content.addView(hintView)
+            addView(content, LayoutParams(MP, MP))
+
+            switchChip.apply {
+                text = "换"
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                setTextColor(0xCCFFFFFF.toInt())
                 gravity = Gravity.CENTER
-                layoutParams = FrameLayout.LayoutParams(MP, MP)
-                isClickable = true
+                pad(context, 9, 5, 9, 5)
+                background = roundedBg(0x66000000, 6)
+                layoutParams = LayoutParams(WC, WC, Gravity.TOP or Gravity.END).apply {
+                    topMargin = 8.dp(context)
+                    rightMargin = 8.dp(context)
+                }
                 setOnClickListener { onPick?.invoke() }
-                addView(TextView(context).apply {
-                    text = "点击选择应用"
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                    setTextColor(C_TEXT_DIM)
-                    gravity = Gravity.CENTER
-                })
             }
-            body.addView(emptyView)
+            addView(switchChip)
         }
 
         fun bind(pkg: String?, launched: Boolean) {
-            body.removeAllViews()
             if (pkg == null) {
-                headName.text = "未选择"
-                body.addView(emptyView)
+                emptyTitle.visibility = VISIBLE
+                iconView.visibility = GONE
+                nameView.visibility = GONE
+                hintView.visibility = GONE
+                switchChip.visibility = GONE
+                content.setOnClickListener { onPick?.invoke() }
                 return
             }
             val app = InstalledApps.resolve(context, pkg)
-            headName.text = app?.label ?: pkg
-            if (launched) {
-                body.addView(LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    gravity = Gravity.CENTER
-                    layoutParams = FrameLayout.LayoutParams(MP, MP)
-                    isClickable = true
-                    setOnClickListener { onOpen?.invoke() }
-                    addView(TextView(context).apply {
-                        text = "已在此区域打开"
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                        setTextColor(C_OK)
-                        gravity = Gravity.CENTER
-                    })
-                    addView(TextView(context).apply {
-                        text = "点此重新打开 · 左上「换」可替换"
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-                        setTextColor(C_TEXT_FAINT)
-                        gravity = Gravity.CENTER
-                        layoutParams = LayoutParams(WC, WC).apply { topMargin = 4.dp(context) }
-                    })
-                })
-            } else {
-                body.addView(LinearLayout(context).apply {
-                    orientation = VERTICAL
-                    gravity = Gravity.CENTER
-                    layoutParams = FrameLayout.LayoutParams(MP, MP)
-                    isClickable = true
-                    setOnClickListener { onOpen?.invoke() }
-                    addView(ImageView(context).apply {
-                        setImageDrawable(app?.icon)
-                        scaleType = ImageView.ScaleType.FIT_CENTER
-                        layoutParams = LayoutParams(52.dp(context), 52.dp(context))
-                    })
-                    addView(nameView.apply { text = app?.label ?: pkg })
-                    addView(TextView(context).apply {
-                        text = "点击打开到这个区域"
-                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                        setTextColor(C_TEXT_FAINT)
-                        gravity = Gravity.CENTER
-                        layoutParams = LayoutParams(WC, WC).apply { topMargin = 4.dp(context) }
-                    })
-                })
-            }
+            emptyTitle.visibility = GONE
+            iconView.visibility = VISIBLE
+            nameView.visibility = VISIBLE
+            hintView.visibility = VISIBLE
+            switchChip.visibility = VISIBLE
+            iconView.setImageDrawable(app?.icon)
+            nameView.text = app?.label ?: pkg
+            hintView.text = if (launched) "已打开 · 点此重开" else "点击打开"
+            hintView.setTextColor(if (launched) C_OK else C_TEXT_FAINT)
+            content.setOnClickListener { onOpen?.invoke() }
         }
     }
 
     private companion object {
-        const val LEFT = 0
-        const val RIGHT = 1
+        const val LEFT_SIDE = 0
     }
 }
