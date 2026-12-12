@@ -111,6 +111,34 @@ object AppLauncher {
         runAdb("settings delete global policy_control 2>/dev/null; echo ok")
     }
 
+    /** 单个窗口该占的位置（left=true 左半屏，false 右半屏） */
+    fun boundsFor(ctx: Context, dividerX: Int, left: Boolean): Rect {
+        val rect = screenRect(ctx)
+        val div = clampDiv(rect.width(), dividerX)
+        return if (left) Rect(0, 0, div - GAP_PX / 2, rect.height())
+        else Rect(div + GAP_PX / 2, 0, rect.right, rect.height())
+    }
+
+    /** 只启动一个应用到指定 bounds（切换某一侧的应用时用） */
+    fun launchSingle(ctx: Context, pkg: String, bounds: Rect) = launchApp(ctx, pkg, bounds)
+
+    /** 把应用拉到前台 */
+    fun bringToFront(ctx: Context, pkg: String) {
+        val intent = InstalledApps.launchIntent(ctx, pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            ctx.startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 单个应用独占整块屏幕 */
+    fun fullscreen(ctx: Context, pkg: String) {
+        val rect = screenRect(ctx)
+        val id = findTaskId(ctx, pkg) ?: return
+        resizeOne(ctx, id, 0, 0, rect.right, rect.height())
+    }
+
     private fun clampDiv(screenW: Int, dividerX: Int): Int =
         dividerX.coerceIn(screenW / 6, screenW * 5 / 6)
 

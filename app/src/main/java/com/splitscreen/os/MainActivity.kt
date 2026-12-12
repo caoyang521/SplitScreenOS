@@ -129,7 +129,13 @@ class MainActivity : Activity() {
         refreshPanes()
         refreshFooter()
         refreshStatus()
-        loadApps { startWizard() }
+
+        val pickSide = intent.getIntExtra("pickSide", -1)
+        if (pickSide == LEFT || pickSide == RIGHT) {
+            loadApps { list -> showPicker(pickSide, list, applyAfterPick = true) }
+        } else {
+            loadApps { startWizard() }
+        }
     }
 
     private fun startWizard() {
@@ -180,6 +186,25 @@ class MainActivity : Activity() {
         }
         // 选应用界面先退到后台，露出刚启动的两个窗口
         handler.postDelayed({ moveTaskToBack(true) }, 400)
+    }
+
+    /** 只替换某一侧的应用：启动新应用 → 重新 resize 两个窗口 */
+    private fun applySide(side: Int, pkg: String) {
+        val l = leftPkg
+        val r = rightPkg
+        val prefs = getSharedPreferences("split", MODE_PRIVATE)
+        if (dividerX == 0) dividerX = AppLauncher.screenRect(this).width() / 2
+        prefs.edit().putInt("dividerX", dividerX).apply()
+        if (l == null || r == null) {
+            startSplit()
+            return
+        }
+        Thread { AppLauncher.applyImmersive(this, listOf(l, r)) }.start()
+        ensureOverlay()
+        AppLauncher.launchSingle(this, pkg, AppLauncher.boundsFor(this, dividerX, side == LEFT))
+        handler.postDelayed({
+            Thread { AppLauncher.resizeStacks(this, l, r, dividerX) }.start()
+        }, 1300)
     }
 
     /** 中间的紫色分隔条需要悬浮窗权限 */
@@ -301,7 +326,12 @@ class MainActivity : Activity() {
         loadApps { list -> showPicker(side, list) }
     }
 
-    private fun showPicker(side: Int, list: List<InstalledApp>, sequential: Boolean = false) {
+    private fun showPicker(
+        side: Int,
+        list: List<InstalledApp>,
+        sequential: Boolean = false,
+        applyAfterPick: Boolean = false
+    ) {
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(MP, (resources.displayMetrics.heightPixels * 0.55).toInt())
         }
@@ -327,8 +357,9 @@ class MainActivity : Activity() {
             column.addView(row(app.icon, app.label, app.packageName) {
                 setSide(side, app.packageName)
                 close()
-                if (sequential) {
-                    handler.postDelayed({
+                when {
+                    applyAfterPick -> handler.postDelayed({ applySide(side, app.packageName) }, 220)
+                    sequential -> handler.postDelayed({
                         if (side == LEFT && rightPkg == null) {
                             showPickerSequential(RIGHT)
                         } else if (leftPkg != null && rightPkg != null) {
