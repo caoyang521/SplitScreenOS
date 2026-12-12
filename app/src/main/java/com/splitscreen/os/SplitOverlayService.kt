@@ -1,9 +1,10 @@
 package com.splitscreen.os
 
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
@@ -15,31 +16,42 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.TextView
 import com.splitscreen.os.apps.AppLauncher
-import com.splitscreen.os.apps.ForceSplit
 import kotlin.math.abs
 
 /**
- * 悬浮的分隔条：画在两个应用之上，拖动后按新比例重新摆放两个自由窗口。
- * 轻点不做任何事，长按 800ms 关闭并还原系统状态栏策略。
+ * 悬浮分隔条：画在两个应用之上，拖动实时用 ADB 改两个任务栈的 bounds（不重启应用）。
+ * 按 HOME / 长按分隔条 → 还原全屏与状态栏策略并退出。
  */
 class SplitOverlayService : Service() {
 
     private lateinit var wm: WindowManager
     private var strip: View? = null
     private val handler = Handler(Looper.getMainLooper())
+    private val bg = Handler(Looper.getMainLooper())
 
     private var leftPkg: String? = null
     private var rightPkg: String? = null
-    private var topOffset = 0
+    private var dividerX = 0
+    private var screenW = 0
+    private var screenH = 0
 
-    private var startX = 0f
-    private var startTouch = 0f
-    private var startY = 0f
+    private var startRawX = 0f
+    private var startParamsX = 0
     private var moved = false
+    private var resizePending = false
 
-    private val longPress = Runnable {
-        if (!moved) stopSelf()
+    private val homeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_CLOSE_SYSTEM_DIALOGS) {
+                val reason = intent.getStringExtra("reason")
+                if (reason == "homekey" || reason == "recentapps") {
+                    exit()
+                }
+            }
+        }
     }
+
+    private val longPress = Runnable { if (!moved) exit() }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -47,23 +59,27 @@ class SplitOverlayService : Service() {
         val prefs = getSharedPreferences("split", MODE_PRIVATE)
         leftPkg = prefs.getString("left", null)
         rightPkg = prefs.getString("right", null)
-        topOffset = prefs.getInt("topOffset", 0)
+        val rect = AppLauncher.screenRect(this)
+        screenW = rect.width()
+        screenH = rect.height()
+        dividerX = prefs.getInt("dividerX", screenW / 2).coerceIn(screenW / 6, screenW * 5 / 6)
 
         if (strip == null) {
             wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            showStrip((prefs.getFloat("ratio", 0.5f) * screenWidth()).toInt())
+            showStrip(dividerX)
+        }
+        try {
+            registerReceiver(homeReceiver, IntentFilter(Intent.ACTION_CLOSE_SYSTEM_DIALOGS).apply { priority = 1000 })
+        } catch (_: Throwable) {
         }
         return START_STICKY
     }
 
-    private fun screenWidth(): Int = resources.displayMetrics.widthPixels
-    private fun screenHeight(): Int = resources.displayMetrics.heightPixels
-
     private fun showStrip(x: Int) {
-        val width = AppLauncher.dp(this, 7)
+        val width = AppLauncher.dp(this, 36)
         val view = TextView(this).apply {
             background = GradientDrawable().apply {
-                cornerRadius = AppLauncher.dp(this@SplitOverlayService, 4).toFloat()
+                cornerRadius = AppLauncher.dp(this@SplitOverlayService, 6).toFloat()
                 setColor(0xCC9C27B0.toInt())
             }
             setOnTouchListener { _, event -> onTouch(event) }
@@ -79,7 +95,7 @@ class SplitOverlayService : Service() {
         ).apply {
             gravity = Gravity.TOP or Gravity.START
             this.x = x - width / 2
-            y = 0
+            this.y = 0
         }
         try {
             wm.addView(view, params)
@@ -92,51 +108,79 @@ class SplitOverlayService : Service() {
         val params = strip?.layoutParams as? WindowManager.LayoutParams ?: return false
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                startX = event.rawX
-                startY = event.rawY
-                startTouch = params.x.toFloat()
+                startRawX = event.rawX
+                startParamsX = params.x
                 moved = false
+                handler.removeCallbacks(longPress)
                 handler.postDelayed(longPress, 800)
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.rawX - startX
-                val dy = event.rawY - startY
-                if (!moved && (abs(dx) > 12 || abs(dy) > 12)) {
+                val dx = event.rawX - startRawX
+                if (!moved && abs(dx) > 10) {
                     moved = true
                     handler.removeCallbacks(longPress)
                 }
                 if (moved) {
                     val half = strip!!.width / 2
-                    params.x = (startTouch + dx).toInt()
-                        .coerceIn(screenWidth() / 8, screenWidth() * 7 / 8 - half)
+                    params.x = (startParamsX + dx.toInt()).coerceIn(screenW / 6 - half, screenW * 5 / 6 - half)
                     try {
                         wm.updateViewLayout(strip, params)
                     } catch (_: Throwable) {
                     }
+                    dividerX = params.x + half
+                    scheduleLiveResize()
                 }
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longPress)
                 if (moved) {
-                    val ratio = ((params.x + strip!!.width / 2f) / screenWidth())
-                        .coerceIn(0.15f, 0.85f)
                     getSharedPreferences("split", MODE_PRIVATE).edit()
-                        .putFloat("ratio", ratio).apply()
-                    val l = leftPkg
-                    val r = rightPkg
-                    if (l != null && r != null) {
-                        AppLauncher.reflow(this, l, r, ratio, topOffset)
-                    }
+                        .putInt("dividerX", dividerX).apply()
+                    doResize()
                 }
             }
         }
         return true
     }
 
+    /** 拖动中节流 resize（不重启应用，只改 bounds），跟手 */
+    private fun scheduleLiveResize() {
+        if (resizePending) return
+        resizePending = true
+        handler.postDelayed({
+            resizePending = false
+            doResize()
+        }, 90)
+    }
+
+    private fun doResize() {
+        val l = leftPkg ?: return
+        val r = rightPkg ?: return
+        val x = dividerX
+        Thread {
+            AppLauncher.resizeStacks(this, l, r, x)
+        }.start()
+    }
+
+    private fun exit() {
+        handler.removeCallbacks(longPress)
+        val l = leftPkg
+        val r = rightPkg
+        Thread {
+            if (l != null && r != null) AppLauncher.restoreStacks(this, l, r)
+            else AppLauncher.clearImmersive(this)
+        }.start()
+        stopSelf()
+    }
+
     override fun onDestroy() {
         handler.removeCallbacks(longPress)
+        try {
+            unregisterReceiver(homeReceiver)
+        } catch (_: Throwable) {
+        }
         strip?.let {
             try {
                 wm.removeView(it)
@@ -144,7 +188,6 @@ class SplitOverlayService : Service() {
             }
         }
         strip = null
-        ForceSplit.restoreImmersive(this)
         super.onDestroy()
     }
 }

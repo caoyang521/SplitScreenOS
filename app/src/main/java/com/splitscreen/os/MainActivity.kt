@@ -27,14 +27,13 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.splitscreen.os.apps.AppLauncher
-import com.splitscreen.os.apps.ForceSplit
 import com.splitscreen.os.apps.InstalledApp
 import com.splitscreen.os.apps.InstalledApps
 import com.splitscreen.os.util.*
 
 /**
- * 选两个应用 → 一键进入系统分屏。
- * 铺满与比例调节交给系统分屏，中间分隔条可直接拖。
+ * 选两个应用 → 用本地 ADB 执行 am stack resize，强制把任意应用摆成左右半屏。
+ * 车机不支持并排也不影响：resize 是系统级命令，不看应用声明。
  */
 class MainActivity : Activity() {
 
@@ -45,9 +44,7 @@ class MainActivity : Activity() {
 
     private var leftPkg: String? = null
     private var rightPkg: String? = null
-
-    /** 刚发起分屏：此时的 onStop 是「去分屏」而不是「回桌面」，不能还原沉浸策略 */
-    private var launchingSplit = false
+    private var dividerX = 0
 
     private lateinit var leftPane: Pane
     private lateinit var rightPane: Pane
@@ -62,6 +59,8 @@ class MainActivity : Activity() {
         val prefs = getSharedPreferences("split", MODE_PRIVATE)
         leftPkg = prefs.getString("left", null)
         rightPkg = prefs.getString("right", null)
+        val rect = AppLauncher.screenRect(this)
+        dividerX = prefs.getInt("dividerX", rect.width() / 2)
 
         leftPane = Pane(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, MP, 1f)
@@ -96,7 +95,8 @@ class MainActivity : Activity() {
             }
             setOnClickListener { startSplit() }
             setOnLongClickListener {
-                cycleTopOffset()
+                refreshStatus()
+                toast("正在重新检测本地 ADB 连接…")
                 true
             }
         }
@@ -106,14 +106,14 @@ class MainActivity : Activity() {
             setTextColor(C_TEXT_FAINT)
             gravity = Gravity.CENTER
             pad(this@MainActivity, 10, 0, 10, 8)
-            setOnClickListener { showForceHelp() }
+            setOnClickListener { showAdbHelp() }
         }
 
         statusView = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
             gravity = Gravity.CENTER
             pad(this@MainActivity, 8, 6, 8, 6)
-            setOnClickListener { showForceHelp() }
+            setOnClickListener { showAdbHelp() }
         }
 
         val root = LinearLayout(this).apply {
@@ -126,20 +126,12 @@ class MainActivity : Activity() {
         }
         setContentView(root)
 
-        if (ForceSplit.hasPermission(this) && !ForceSplit.isForced(this)) {
-            ForceSplit.enable(this)
-        }
-
         refreshPanes()
         refreshFooter()
         refreshStatus()
         loadApps { startWizard() }
     }
 
-    /**
-     * 第一步先选应用：左边没选就先选左，选完自动接着选右，
-     * 两边都选好后直接进入分屏。
-     */
     private fun startWizard() {
         when {
             leftPkg == null -> showPickerSequential(LEFT)
@@ -153,18 +145,7 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        ForceSplit.restoreImmersive(this)
-        refreshFooter()
         refreshStatus()
-    }
-
-    /**
-     * 离开界面时还原系统状态栏策略。
-     * 只有在「不是刚发起分屏」的情况下才还原，所以回桌面能立刻恢复原来的显示。
-     */
-    override fun onStop() {
-        super.onStop()
-        if (!launchingSplit) ForceSplit.restoreImmersive(this)
     }
 
     /* ---------------- 启动分屏 ---------------- */
@@ -179,34 +160,32 @@ class MainActivity : Activity() {
             toast("左右不能是同一个应用")
             return
         }
-        val forced = ForceSplit.isForced(this)
-        val blocked = listOf(l, r).filter { !InstalledApps.isSplitCapable(this, it) }
-        if (!forced && blocked.isNotEmpty()) {
-            showBlockedDialog(blocked)
-            return
-        }
         reallyStart(l, r)
     }
 
     private fun reallyStart(l: String, r: String) {
-        markLaunching()
-        ForceSplit.applyImmersiveScoped(this, listOf(l, r))
-        startButton.isEnabled = false
+        // 对这两个应用隐藏状态栏/导航栏，回桌面由悬浮条监听 HOME 自动还原
+        Thread { AppLauncher.applyImmersive(this, listOf(l, r)) }.start()
 
-        val sp = getSharedPreferences("split", MODE_PRIVATE)
-        val ratio = sp.getFloat("ratio", 0.5f)
-        val offset = sp.getInt("topOffset", 32)
         ensureOverlay()
-        AppLauncher.startPair(this, l, r, ratio, offset) { msg ->
+        val prefs = getSharedPreferences("split", MODE_PRIVATE)
+        val rect = AppLauncher.screenRect(this)
+        if (dividerX == 0) dividerX = rect.width() / 2
+        prefs.edit().putInt("dividerX", dividerX).apply()
+
+        startButton.isEnabled = false
+        AppLauncher.startPair(this, l, r, dividerX) { msg ->
             startButton.isEnabled = true
             toast(msg)
         }
+        // 选应用界面先退到后台，露出刚启动的两个窗口
+        handler.postDelayed({ moveTaskToBack(true) }, 400)
     }
 
-    /** 中间的紫色细条需要悬浮窗权限，没有就先引导开启 */
+    /** 中间的紫色分隔条需要悬浮窗权限 */
     private fun ensureOverlay() {
         if (!Settings.canDrawOverlays(this)) {
-            toast("开启「悬浮窗」权限后，中间的紫色细条才能拖动调比例")
+            toast("开启「悬浮窗」权限后，中间的紫色条才能拖动调比例")
             try {
                 startActivity(
                     Intent(
@@ -224,47 +203,6 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 长按开始分屏：在几档顶部偏移之间切换，用来把自由窗口标题栏推到屏幕外 */
-    private fun cycleTopOffset() {
-        val sp = getSharedPreferences("split", MODE_PRIVATE)
-        val steps = intArrayOf(0, 16, 32, 48, 64)
-        val cur = sp.getInt("topOffset", 32)
-        val next = steps[((steps.indexOf(cur).takeIf { it >= 0 } ?: -1) + 1) % steps.size]
-        sp.edit().putInt("topOffset", next).apply()
-        refreshFooter()
-        toast("顶部偏移 $next dp，点「开始分屏」生效")
-    }
-
-    private fun markLaunching() {
-        launchingSplit = true
-        handler.removeCallbacksAndMessages(LAUNCH_TOKEN)
-        handler.postAtTime({ launchingSplit = false }, LAUNCH_TOKEN, android.os.SystemClock.uptimeMillis() + 3000)
-    }
-
-    /** 选中的应用不支持分屏且强制分屏没开：先把原因和命令说清楚，再让用户决定 */
-    private fun showBlockedDialog(pkgs: List<String>) {
-        val names = pkgs.map { InstalledApps.resolve(this, it)?.label ?: it }.joinToString("、")
-        val cmd = "adb shell settings put global force_resizable_activities 1"
-        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("还没开强制分屏")
-            .setMessage(
-                "$names 没有声明可调整大小，车机分屏会把它们全屏打开并盖住另一半。\n\n" +
-                    "任意应用都能分屏的前提是打开系统的强制开关，这个开关只能由 ADB 写入一次：\n\n" +
-                    "① 车机开启开发者选项 + USB 调试，连电脑\n" +
-                    "② 执行下面这条命令\n\n$cmd\n\n" +
-                    "③ 回到本应用，点顶部状态条确认「已开启」后再分屏\n\n" +
-                    "授权一次即可，重启车机后仍然有效。"
-            )
-            .setPositiveButton("复制命令") { _, _ ->
-                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("adb", cmd))
-                toast("命令已复制")
-            }
-            .setNeutralButton("仍要尝试") { _, _ -> reallyStart(leftPkg!!, rightPkg!!) }
-            .setNegativeButton("取消", null)
-            .show()
-    }
-
     /* ---------------- 状态 ---------------- */
     private fun refreshPanes() {
         leftPane.bind(leftPkg)
@@ -272,22 +210,28 @@ class MainActivity : Activity() {
     }
 
     private fun refreshFooter() {
-        val offset = getSharedPreferences("split", MODE_PRIVATE).getInt("topOffset", 32)
-        footer.text = "顶部偏移 ${offset}dp · 长按「开始分屏」切换 · 分屏后拖中间紫条改比例"
+        footer.text = "长按「开始分屏」= 重新检测 ADB · 点此看开启方法 · 分屏后拖中间紫条改比例"
         footer.setTextColor(C_TEXT_FAINT)
     }
 
-    /** 顶部状态条：直接显示系统里的真实开关值，不猜 */
+    /** 顶部状态条：检测本地 adbd 是否可达，不猜 */
     private fun refreshStatus() {
-        val forced = ForceSplit.isForced(this)
-        val freeform = ForceSplit.isFreeformOn(this)
-        statusView.text = if (forced) {
-            "强制分屏 已开启 · 任意应用可并排" + if (freeform) " · 自由窗口已开" else ""
-        } else {
-            "强制分屏 未开启（系统值 = 0）· 白名单外的应用会全屏覆盖 · 点此开启"
-        }
-        statusView.setTextColor(if (forced) C_TEXT_DIM else C_WARN)
-        statusView.setBackgroundColor(if (forced) 0x00000000 else 0x22FF9800)
+        statusView.text = "检测本地 ADB 连接…"
+        statusView.setTextColor(C_TEXT_DIM)
+        Thread {
+            val ready = AppLauncher.isAdbReady()
+            handler.post {
+                if (ready) {
+                    statusView.text = "本地 ADB 已就绪 · 任意应用可强制并排"
+                    statusView.setTextColor(C_OK)
+                    statusView.setBackgroundColor(0x00000000)
+                } else {
+                    statusView.text = "未连到本地 adb（点此开启，只需一次 adb tcpip 5555）"
+                    statusView.setTextColor(C_WARN)
+                    statusView.setBackgroundColor(0x22FF9800)
+                }
+            }
+        }.start()
     }
 
     private fun setSide(side: Int, pkg: String?) {
@@ -298,35 +242,36 @@ class MainActivity : Activity() {
         refreshPanes()
     }
 
-    private fun showForceHelp() {
-        val forced = ForceSplit.isForced(this)
-        val cmd = "adb shell pm grant $packageName android.permission.WRITE_SECURE_SETTINGS"
-        val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle(if (forced) "强制分屏：已开启" else "强制分屏：未开启")
+    private fun showAdbHelp() {
+        statusView.text = "检测本地 ADB 连接…"
+        Thread {
+            val ready = AppLauncher.isAdbReady()
+            handler.post { showAdbHelpDialog(ready) }
+        }.start()
+    }
+
+    private fun showAdbHelpDialog(ready: Boolean) {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(if (ready) "本地 ADB：已就绪" else "本地 ADB：未连接")
             .setMessage(
-                if (forced) {
-                    "系统当前值 force_resizable_activities = 1\n\n任意应用都能被并排分屏。开始分屏时只对这两个应用隐藏状态栏，回到桌面后系统状态栏自动恢复。"
+                if (ready) {
+                    "已连到车机本地的 adbd，任意应用都能强制并排分屏。\n\n" +
+                        "分屏后拖中间的紫色竖条改比例；按桌面键（HOME）自动还原全屏与状态栏。"
                 } else {
-                    ForceSplit.adbSteps(this)
+                    "本应用通过连车机本地的 adbd 执行 am stack resize 来强制分屏，需要先让 adbd 监听端口（一次性）：\n\n" +
+                        "1. 车机开启开发者选项 + USB 调试，用电脑连上\n" +
+                        "2. 电脑执行：\n   adb tcpip 5555\n" +
+                        "3. 拔掉线也没关系，回到本应用长按「开始分屏」重新检测\n\n" +
+                        "授权只需一次。若车机弹出「允许 USB 调试」请勾选始终允许。"
                 }
             )
-            .setPositiveButton("关闭", null)
-        if (!forced) {
-            builder.setNegativeButton("复制命令") { _, _ ->
+            .setPositiveButton("关闭") { _, _ -> refreshStatus() }
+            .setNegativeButton("复制 adb tcpip 5555") { _, _ ->
                 val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                cm.setPrimaryClip(ClipData.newPlainText("adb", cmd))
-                toast("已复制授权命令")
+                cm.setPrimaryClip(ClipData.newPlainText("adb", "adb tcpip 5555"))
+                toast("已复制：adb tcpip 5555")
             }
-        }
-        if (ForceSplit.hasPermission(this) && !forced) {
-            builder.setNeutralButton("一键开启") { _, _ ->
-                val msg = ForceSplit.enable(this)
-                refreshFooter()
-                refreshStatus()
-                toast(msg)
-            }
-        }
-        builder.show()
+            .show()
     }
 
     /* ---------------- 应用列表 ---------------- */
@@ -379,9 +324,7 @@ class MainActivity : Activity() {
         }
 
         for (app in list) {
-            val unsupported = !ForceSplit.isForced(this) && !InstalledApps.isSplitCapable(this, app.packageName)
-            val subtitle = if (unsupported) "${app.packageName} · 需先开启强制分屏" else app.packageName
-            column.addView(row(app.icon, app.label, subtitle) {
+            column.addView(row(app.icon, app.label, app.packageName) {
                 setSide(side, app.packageName)
                 close()
                 if (sequential) {
@@ -558,6 +501,5 @@ class MainActivity : Activity() {
     private companion object {
         const val LEFT = 0
         const val RIGHT = 1
-        val LAUNCH_TOKEN = Any()
     }
 }

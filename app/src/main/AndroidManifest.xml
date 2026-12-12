@@ -10,6 +10,9 @@
     <!-- 中间悬浮分隔条：拖动改变左右比例 -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
+    <!-- 连接车机本地 adbd（127.0.0.1）执行 am stack resize，实现强制分屏 -->
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <!-- 枚举设备上已安装、可启动的应用 -->
     <queries>
         <intent>

@@ -8,97 +8,25 @@ import android.os.Handler
 import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.WindowManager
+import com.splitscreen.os.LocalAdb
 
 /**
- * 用自由窗口把两个应用各自塞进半屏。
+ * 强制把两个应用并排铺满屏幕：先正常启动，再用本地 ADB 执行
+ * `am stack resize <stackId> <bounds>` 把各自的任务栈强制改到半屏。
  *
- * 车机没有系统分屏时，LAUNCH_ADJACENT 会被忽略，只能用 freeform + 精确 bounds。
- * 前置条件是系统里两个开关为 1（由 ADB 写入一次）：
- *   force_resizable_activities = 1   让未声明可调整大小的应用也能进窗口
- *   enable_freeform_support = 1      打开自由窗口
- *
- * 顶部偏移 topOffsetDp：自由窗口的标题栏在最上面，把 window 顶边往上推，
- * 让标题栏落到屏幕外，内容就能贴住屏幕顶部。
+ * 与旧版（setLaunchBounds + 反射 windowingMode）的区别：
+ * am stack resize 是系统级命令，走 ActivityManager/WindowManager，不看应用是否声明
+ * 可调整大小，也不依赖 force_resizable_activities / freeform，因此在不支持并排的
+ * 原厂车机上也能强制把任意 App 摆成左右半屏。
  */
 object AppLauncher {
 
-    private const val WM_FREEFORM = 5
-    private const val WM_MULTI_WINDOW = 6
+    private const val ADB_HOST = "127.0.0.1"
+    private const val ADB_PORT = 5555
+    private const val ADB_TIMEOUT = 3500
+    private const val GAP_PX = 8 // 左右窗口之间留的缝，避免贴边触控冲突
 
-    fun startPair(
-        ctx: Context,
-        left: String,
-        right: String,
-        ratio: Float,
-        topOffsetDp: Int,
-        onDone: (String) -> Unit
-    ) {
-        val b = screenBounds(ctx)
-        val split = (b.width() * ratio).toInt().coerceIn(b.width() / 8, b.width() * 7 / 8)
-        val off = dp(ctx, topOffsetDp)
-        val lRect = Rect(0, -off, split, b.height())
-        val rRect = Rect(split, -off, b.width(), b.height())
-
-        val okLeft = launchFreeform(ctx, left, lRect)
-        Handler(Looper.getMainLooper()).postDelayed({
-            val okRight = launchFreeform(ctx, right, rRect)
-            onDone(
-                when {
-                    okLeft && okRight -> "已按 ${(ratio * 100).toInt()}% 铺开；拖中间的紫色细条可改比例"
-                    okLeft -> "右侧应用没能进入窗口，可能仍不支持多窗口"
-                    else -> "启动失败，请检查应用是否可启动"
-                }
-            )
-        }, 700)
-    }
-
-    /** 悬浮条拖动后重排：按新比例重新放置两个窗口 */
-    fun reflow(ctx: Context, left: String, right: String, ratio: Float, topOffsetDp: Int) {
-        val b = screenBounds(ctx)
-        val split = (b.width() * ratio).toInt().coerceIn(b.width() / 8, b.width() * 7 / 8)
-        val off = dp(ctx, topOffsetDp)
-        launchFreeform(ctx, left, Rect(0, -off, split, b.height()))
-        launchFreeform(ctx, right, Rect(split, -off, b.width(), b.height()))
-    }
-
-    private fun launchFreeform(ctx: Context, pkg: String, bounds: Rect): Boolean {
-        val intent = InstalledApps.launchIntent(ctx, pkg) ?: return false
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val options = ActivityOptions.makeBasic()
-        try {
-            options.setLaunchBounds(bounds)
-        } catch (_: Throwable) {
-        }
-        // 先按自由窗口请求，被拒再退到多窗口
-        if (!tryLaunch(ctx, intent, options, WM_FREEFORM)) {
-            if (!tryLaunch(ctx, intent, options, WM_MULTI_WINDOW)) {
-                return try {
-                    ctx.startActivity(intent, options.toBundle())
-                    true
-                } catch (_: Throwable) {
-                    false
-                }
-            }
-        }
-        return true
-    }
-
-    private fun tryLaunch(
-        ctx: Context,
-        intent: Intent,
-        options: ActivityOptions,
-        windowingMode: Int
-    ): Boolean = try {
-        ActivityOptions::class.java
-            .getMethod("setLaunchWindowingMode", Int::class.javaPrimitiveType)
-            .invoke(options, windowingMode)
-        ctx.startActivity(intent, options.toBundle())
-        true
-    } catch (_: Throwable) {
-        false
-    }
-
-    fun screenBounds(ctx: Context): Rect {
+    fun screenRect(ctx: Context): Rect {
         @Suppress("DEPRECATION")
         val dm = DisplayMetrics().also {
             (ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
@@ -107,5 +35,132 @@ object AppLauncher {
         return Rect(0, 0, dm.widthPixels, dm.heightPixels)
     }
 
-    fun dp(ctx: Context, value: Int): Int = (value * ctx.resources.displayMetrics.density).toInt()
+    fun dp(ctx: Context, value: Int): Int =
+        (value * ctx.resources.displayMetrics.density).toInt()
+
+    /** 本地 adbd 是否可达（决定能否走强制 resize 路线） */
+    fun isAdbReady(): Boolean {
+        var adb: LocalAdb? = null
+        return try {
+            adb = LocalAdb.connect(ADB_HOST, ADB_PORT, ADB_TIMEOUT)
+            true
+        } catch (_: Throwable) {
+            false
+        } finally {
+            adb?.close()
+        }
+    }
+
+    /**
+     * 启动左右两个应用，随后用 ADB 把它们的任务栈 resize 到左右半屏。
+     */
+    fun startPair(
+        ctx: Context,
+        left: String,
+        right: String,
+        dividerX: Int,
+        onDone: (String) -> Unit
+    ) {
+        val rect = screenRect(ctx)
+        val div = clampDiv(rect.width(), dividerX)
+        launchApp(ctx, left, Rect(0, 0, div - GAP_PX / 2, rect.height()))
+        Handler(Looper.getMainLooper()).postDelayed({
+            launchApp(ctx, right, Rect(div + GAP_PX / 2, 0, rect.right, rect.height()))
+        }, 600)
+        Handler(Looper.getMainLooper()).postDelayed({
+            val ok = resizeStacks(ctx, left, right, div)
+            onDone(
+                if (ok) "已按左右半屏铺开，拖中间紫条可调比例"
+                else "窗口没并排成功，请确认执行过 adb tcpip 5555"
+            )
+        }, 1700)
+    }
+
+    /** 分隔条拖动：按新 dividerX 实时 resize 两个任务栈（不重启应用） */
+    fun resizeStacks(ctx: Context, left: String, right: String, dividerX: Int): Boolean {
+        val rect = screenRect(ctx)
+        val div = clampDiv(rect.width(), dividerX)
+        val lm = div - GAP_PX / 2
+        val rp = div + GAP_PX / 2
+        val lId = findTaskId(ctx, left)
+        val rId = findTaskId(ctx, right)
+        var ok = false
+        if (lId != null) ok = resizeOne(ctx, lId, 0, 0, lm, rect.height()) || ok
+        if (rId != null) ok = resizeOne(ctx, rId, rp, 0, rect.right, rect.height()) || ok
+        return ok
+    }
+
+    /** 退出：把两个任务栈还原成全屏，并清掉沉浸策略 */
+    fun restoreStacks(ctx: Context, left: String, right: String) {
+        val rect = screenRect(ctx)
+        val lId = findTaskId(ctx, left)
+        val rId = findTaskId(ctx, right)
+        if (lId != null) resizeOne(ctx, lId, 0, 0, rect.right, rect.height())
+        if (rId != null) resizeOne(ctx, rId, 0, 0, rect.right, rect.height())
+        runAdb("settings delete global policy_control 2>/dev/null; echo ok")
+    }
+
+    /** 对这两个应用隐藏状态栏/导航栏（沉浸），回桌面自动恢复 */
+    fun applyImmersive(ctx: Context, pkgs: List<String>) {
+        val clean = pkgs.filter { it.isNotBlank() }.distinct()
+        if (clean.isEmpty()) return
+        runAdb("settings put global policy_control immersive.full=${clean.joinToString(",")}; echo ok")
+    }
+
+    fun clearImmersive(ctx: Context) {
+        runAdb("settings delete global policy_control 2>/dev/null; echo ok")
+    }
+
+    private fun clampDiv(screenW: Int, dividerX: Int): Int =
+        dividerX.coerceIn(screenW / 6, screenW * 5 / 6)
+
+    /** 从 dumpsys 里找到该应用所在的 stackId / taskId */
+    private fun findTaskId(ctx: Context, pkg: String): String? {
+        val safe = pkg.replace("'", "")
+        val id = runAdb("dumpsys activity activities | grep '$safe' | grep -o 'StackId=[0-9]*' | head -1 | cut -d= -f2")
+        if (!id.isNullOrBlank()) return id
+        return runAdb("dumpsys activity activities | grep '$safe' | grep -o 'taskId=[0-9]*' | head -1 | cut -d= -f2")
+            ?.takeIf { it.isNotBlank() }
+    }
+
+    /** 用 am stack resize（旧）或 am task resize（Android 12+）改一个任务栈的 bounds */
+    private fun resizeOne(ctx: Context, id: String, left: Int, top: Int, right: Int, bottom: Int): Boolean {
+        val out = runAdb("am stack resize $id $left $top $right $bottom 2>&1; echo RC=\$?")
+        if (out != null && !out.contains("not found") && !out.contains("Exception")) {
+            if (out.contains("RC=0") || out.isBlank()) return true
+        }
+        val out2 = runAdb("am task resize $id $left $top $right $bottom 2>&1; echo RC=\$?")
+        return out2 != null && (out2.contains("RC=0") || out2.isBlank())
+    }
+
+    private fun runAdb(script: String): String? {
+        var adb: LocalAdb? = null
+        return try {
+            adb = LocalAdb.connect(ADB_HOST, ADB_PORT, ADB_TIMEOUT)
+            adb.exec(script, 8000).trim()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            adb?.close()
+        }
+    }
+
+    /** 启动应用：带 bounds 提示；真正的定位靠后面的 am stack resize */
+    private fun launchApp(ctx: Context, pkg: String, bounds: Rect) {
+        val intent = InstalledApps.launchIntent(ctx, pkg) ?: return
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
+        val opts = ActivityOptions.makeBasic()
+        try {
+            opts.setLaunchBounds(bounds)
+        } catch (_: Throwable) {
+        }
+        try {
+            ctx.startActivity(intent, opts.toBundle())
+        } catch (_: Throwable) {
+            try {
+                ctx.startActivity(intent)
+            } catch (_: Throwable) {
+            }
+        }
+    }
 }
