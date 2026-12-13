@@ -10,3 +10,4 @@ captures/
 !dist/*.apk
 *.keystore
 *.jks
+.kotlin/
