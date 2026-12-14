@@ -11,20 +11,22 @@ import android.view.WindowManager
 import com.splitscreen.os.LocalAdb
 
 /**
- * 强制把两个应用并排铺满屏幕：先正常启动，再用本地 ADB 执行
- * `am stack resize <stackId> <bounds>` 把各自的任务栈强制改到半屏。
+ * 强制把三个应用横向并排铺满屏幕：先正常启动，再用本地 ADB 执行
+ * `am stack resize <stackId> <bounds>` 把各自的任务栈强制改到三分之一屏。
  *
- * 与旧版（setLaunchBounds + 反射 windowingMode）的区别：
  * am stack resize 是系统级命令，走 ActivityManager/WindowManager，不看应用是否声明
- * 可调整大小，也不依赖 force_resizable_activities / freeform，因此在不支持并排的
- * 原厂车机上也能强制把任意 App 摆成左右半屏。
+ * 可调整大小，因此在不支持并排的原厂车机上也能强制把任意 App 摆成左右分屏。
+ * 三窗口只是把两条分隔线之间的两段也各占一份，底层命令完全一样。
  */
 object AppLauncher {
 
     private const val ADB_HOST = "127.0.0.1"
     private const val ADB_PORT = 5555
     private const val ADB_TIMEOUT = 3500
-    private const val GAP_PX = 8 // 左右窗口之间留的缝，避免贴边触控冲突
+    private const val GAP_PX = 8 // 相邻窗口之间留的缝，避免贴边触控冲突
+
+    /** 分隔线距屏幕边缘 / 两条分隔线之间的最小距离，保证每个窗口至少这么宽 */
+    private fun minEdge(screenW: Int) = screenW / 8
 
     fun screenRect(ctx: Context): Rect {
         @Suppress("DEPRECATION")
@@ -51,56 +53,73 @@ object AppLauncher {
         }
     }
 
+    /** 默认两条分隔线的位置：三等分 */
+    fun defaultDividers(ctx: Context): Pair<Int, Int> {
+        val w = screenRect(ctx).width()
+        return w / 3 to w * 2 / 3
+    }
+
     /**
-     * 启动左右两个应用，随后用 ADB 把它们的任务栈 resize 到左右半屏。
+     * 启动左中右三个应用，随后用 ADB 把它们的任务栈 resize 到三段屏幕。
      */
-    fun startPair(
+    fun startTriple(
         ctx: Context,
         left: String,
+        center: String,
         right: String,
-        dividerX: Int,
+        x1: Int,
+        x2: Int,
         onDone: (String) -> Unit
     ) {
         val rect = screenRect(ctx)
-        val div = clampDiv(rect.width(), dividerX)
-        launchApp(ctx, left, Rect(0, 0, div - GAP_PX / 2, rect.height()))
+        val (a, b) = clampDividers(rect.width(), x1, x2)
+        launchApp(ctx, left, boundsAt(rect, a, b, 0))
         Handler(Looper.getMainLooper()).postDelayed({
-            launchApp(ctx, right, Rect(div + GAP_PX / 2, 0, rect.right, rect.height()))
+            launchApp(ctx, center, boundsAt(rect, a, b, 1))
         }, 600)
         Handler(Looper.getMainLooper()).postDelayed({
-            val ok = resizeStacks(ctx, left, right, div)
+            launchApp(ctx, right, boundsAt(rect, a, b, 2))
+        }, 1200)
+        Handler(Looper.getMainLooper()).postDelayed({
+            val ok = resizeTriple(ctx, left, center, right, a, b)
             onDone(
-                if (ok) "已按左右半屏铺开，拖中间紫条可调比例"
+                if (ok) "已按左中右三段铺开，拖中间两条细线可调比例"
                 else "窗口没并排成功，请确认执行过 adb tcpip 5555"
             )
-        }, 1700)
+        }, 2400)
     }
 
-    /** 分隔条拖动：按新 dividerX 实时 resize 两个任务栈（不重启应用） */
-    fun resizeStacks(ctx: Context, left: String, right: String, dividerX: Int): Boolean {
+    /** 分隔线拖动：按新位置实时 resize 三个任务栈（不重启应用） */
+    fun resizeTriple(
+        ctx: Context,
+        left: String,
+        center: String,
+        right: String,
+        x1: Int,
+        x2: Int
+    ): Boolean {
         val rect = screenRect(ctx)
-        val div = clampDiv(rect.width(), dividerX)
-        val lm = div - GAP_PX / 2
-        val rp = div + GAP_PX / 2
-        val lId = findTaskId(ctx, left)
-        val rId = findTaskId(ctx, right)
+        val (a, b) = clampDividers(rect.width(), x1, x2)
+        val ids = listOf(findTaskId(ctx, left), findTaskId(ctx, center), findTaskId(ctx, right))
         var ok = false
-        if (lId != null) ok = resizeOne(ctx, lId, 0, 0, lm, rect.height()) || ok
-        if (rId != null) ok = resizeOne(ctx, rId, rp, 0, rect.right, rect.height()) || ok
+        for (i in 0..2) {
+            val id = ids[i] ?: continue
+            val r = boundsAt(rect, a, b, i)
+            ok = resizeOne(ctx, id, r.left, r.top, r.right, r.bottom) || ok
+        }
         return ok
     }
 
-    /** 退出：把两个任务栈还原成全屏，并清掉沉浸策略 */
-    fun restoreStacks(ctx: Context, left: String, right: String) {
+    /** 退出：把三个任务栈还原成全屏，并清掉沉浸策略 */
+    fun restoreTriple(ctx: Context, left: String, center: String, right: String) {
         val rect = screenRect(ctx)
-        val lId = findTaskId(ctx, left)
-        val rId = findTaskId(ctx, right)
-        if (lId != null) resizeOne(ctx, lId, 0, 0, rect.right, rect.height())
-        if (rId != null) resizeOne(ctx, rId, 0, 0, rect.right, rect.height())
+        listOf(left, center, right).forEach { pkg ->
+            findTaskId(ctx, pkg)?.let { resizeOne(ctx, it, 0, 0, rect.right, rect.height()) }
+        }
         runAdb("settings delete global policy_control 2>/dev/null; echo ok")
     }
 
-    /** 对这两个应用隐藏状态栏/导航栏（沉浸），回桌面自动恢复 */
+    /** 对这三个应用隐藏状态栏/导航栏（沉浸），回桌面自动恢复 */
     fun applyImmersive(ctx: Context, pkgs: List<String>) {
         val clean = pkgs.filter { it.isNotBlank() }.distinct()
         if (clean.isEmpty()) return
@@ -111,12 +130,11 @@ object AppLauncher {
         runAdb("settings delete global policy_control 2>/dev/null; echo ok")
     }
 
-    /** 单个窗口该占的位置（left=true 左半屏，false 右半屏） */
-    fun boundsFor(ctx: Context, dividerX: Int, left: Boolean): Rect {
+    /** 第 index（0=左 1=中 2=右）个窗口该占的位置 */
+    fun boundsFor(ctx: Context, x1: Int, x2: Int, index: Int): Rect {
         val rect = screenRect(ctx)
-        val div = clampDiv(rect.width(), dividerX)
-        return if (left) Rect(0, 0, div - GAP_PX / 2, rect.height())
-        else Rect(div + GAP_PX / 2, 0, rect.right, rect.height())
+        val (a, b) = clampDividers(rect.width(), x1, x2)
+        return boundsAt(rect, a, b, index)
     }
 
     /** 只启动一个应用到指定 bounds（切换某一侧的应用时用） */
@@ -139,8 +157,43 @@ object AppLauncher {
         resizeOne(ctx, id, 0, 0, rect.right, rect.height())
     }
 
-    private fun clampDiv(screenW: Int, dividerX: Int): Int =
-        dividerX.coerceIn(screenW / 6, screenW * 5 / 6)
+    /* ---------------- 几何 ---------------- */
+
+    /** 把两条分隔线夹到合法范围：每条距边缘 ≥ minEdge，两条之间 ≥ minEdge */
+    private fun clampDividers(screenW: Int, x1: Int, x2: Int): Pair<Int, Int> {
+        val m = minEdge(screenW)
+        var a = x1
+        var b = x2
+        if (a > b) { val t = a; a = b; b = t }
+        a = a.coerceIn(m, screenW - 2 * m)
+        b = b.coerceIn(a + m, screenW - m)
+        a = a.coerceIn(m, b - m)
+        return a to b
+    }
+
+    /** 第 index 段窗口的 bounds（x1/x2 已是夹过的值） */
+    private fun boundsAt(rect: Rect, x1: Int, x2: Int, index: Int): Rect {
+        val g = GAP_PX / 2
+        val h = rect.height()
+        return when (index) {
+            0 -> Rect(0, 0, x1 - g, h)
+            1 -> Rect(x1 + g, 0, x2 - g, h)
+            else -> Rect(x2 + g, 0, rect.right, h)
+        }
+    }
+
+    /** 拖动时只检查单条分隔线的合法范围（另一条不动） */
+    fun clampOne(screenW: Int, which: Int, x1: Int, x2: Int, value: Int): Int {
+        val m = minEdge(screenW)
+        return if (which == 0) value.coerceIn(m, x2 - m)
+        else value.coerceIn(x1 + m, screenW - m)
+    }
+
+    /** 一次性把两条分隔线都夹到合法范围（启动/恢复时用） */
+    fun clampDividersForService(screenW: Int, x1: Int, x2: Int): Pair<Int, Int> =
+        clampDividers(screenW, x1, x2)
+
+    /* ---------------- ADB 底层 ---------------- */
 
     /** 从 dumpsys 里找到该应用所在的 stackId / taskId */
     private fun findTaskId(ctx: Context, pkg: String): String? {

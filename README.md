@@ -1,10 +1,10 @@
 # SplitScreenOS · 车机强制分屏
 
-给**不支持并排分屏的原厂车机**用的双窗口工具：选两个已安装的 App，强制左右各占半屏铺满，中间可拖动调比例。
+给**不支持并排分屏的原厂车机**用的分屏工具：选三个已安装的 App，强制左中右三段铺满屏幕，中间两条细线可拖动调比例。
 
 不需要车机自带分屏能力，不需要 root，不需要 Xposed/系统签名。只依赖一次性开启的本地 adbd。
 
-- 当前版本：`6.1`（versionCode 21）
+- 当前版本：`6.2`（versionCode 22）
 - 包名：`com.splitscreen.dual`
 - 最低系统：Android 8.0（API 26）
 - 下载：[SplitScreenOS-latest.apk](dist/SplitScreenOS-latest.apk)
@@ -23,9 +23,9 @@ am stack resize <stackId> <left> <top> <right> <bottom>
 
 问题在于普通应用没有权限调用它。本项目内嵌了一个极简 **ADB 协议客户端**（`LocalAdb.kt`），连接车机本地的 `adbd`（`127.0.0.1:5555`），以 `shell` 身份执行：
 
-1. `dumpsys activity activities` 查两个 App 所在的 `StackId`
-2. `am stack resize` 把它们摆成左右半屏（Android 12+ 自动回退到 `am task resize`）
-3. `settings put global policy_control immersive.full=<包名>` 只对这两个 App 隐藏状态栏
+1. `dumpsys activity activities` 查三个 App 各自所在的 `StackId`
+2. `am stack resize` 把它们摆成左中右三段（Android 12+ 自动回退到 `am task resize`）
+3. `settings put global policy_control immersive.full=<包名>` 只对这三个 App 隐藏状态栏
 
 因此：**只要本地 adbd 可连，任意 App 都能被强制并排**，与车机是否支持分屏无关。
 
@@ -46,14 +46,14 @@ adb tcpip 5555
 
 ## 使用
 
-1. 打开应用，按提示先选左侧应用、再自动选右侧应用。
-2. 点「开始分屏」→ 两个 App 被强制摆成左右半屏。
-3. **拖动中间那条几乎透明的细线**即可调整比例，实时生效、不重启应用。
+1. 打开应用，按提示依次选左侧、中间、右侧应用。
+2. 点「开始分屏」→ 三个 App 被强制摆成左中右三段。
+3. **拖动中间那两条几乎透明的细线**即可调整三段比例，实时生效、不重启应用。
 4. 每个窗口**右上角有一个透明 `✕`**，点开菜单：
-   - `切换应用`：只替换这一侧，另一侧不动
-   - `全屏显示` / `恢复并排`：该 App 独占整屏，或切回左右并排
-   - `退出分屏`：两个窗口还原全屏
-5. **按桌面键（HOME）自动退出分屏**，两个任务栈还原全屏，并清除状态栏策略，桌面恢复原样。
+   - `切换应用`：只替换这一侧，另外两侧不动
+   - `全屏显示` / `恢复并排`：该 App 独占整屏，或切回三段并排
+   - `退出分屏`：三个窗口还原全屏
+5. **按桌面键（HOME）自动退出分屏**，三个任务栈还原全屏，并清除状态栏策略，桌面恢复原样。
 
 ## 权限
 

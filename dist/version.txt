@@ -1,3 +1,3 @@
-6.1
-versionCode 21
-MD5 44606e914e88b1fb1e80575d725e3824
+6.2
+versionCode 22
+MD5 05e7582a754db599b0abfe6a9b36f361

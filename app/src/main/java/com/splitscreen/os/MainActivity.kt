@@ -17,7 +17,6 @@ import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
-import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.widget.FrameLayout
@@ -32,7 +31,7 @@ import com.splitscreen.os.apps.InstalledApps
 import com.splitscreen.os.util.*
 
 /**
- * 选两个应用 → 用本地 ADB 执行 am stack resize，强制把任意应用摆成左右半屏。
+ * 选三个应用 → 用本地 ADB 执行 am stack resize，强制把任意应用摆成左中右三段屏。
  * 车机不支持并排也不影响：resize 是系统级命令，不看应用声明。
  */
 class MainActivity : Activity() {
@@ -43,10 +42,13 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
 
     private var leftPkg: String? = null
+    private var centerPkg: String? = null
     private var rightPkg: String? = null
-    private var dividerX = 0
+    private var dividerX1 = 0
+    private var dividerX2 = 0
 
     private lateinit var leftPane: Pane
+    private lateinit var centerPane: Pane
     private lateinit var rightPane: Pane
     private lateinit var startButton: TextView
     private lateinit var footer: TextView
@@ -58,27 +60,37 @@ class MainActivity : Activity() {
 
         val prefs = getSharedPreferences("split", MODE_PRIVATE)
         leftPkg = prefs.getString("left", null)
+        centerPkg = prefs.getString("center", null)
         rightPkg = prefs.getString("right", null)
-        val rect = AppLauncher.screenRect(this)
-        dividerX = prefs.getInt("dividerX", rect.width() / 2)
+        val (def1, def2) = AppLauncher.defaultDividers(this)
+        dividerX1 = prefs.getInt("dividerX1", def1)
+        dividerX2 = prefs.getInt("dividerX2", def2)
 
         leftPane = Pane(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, MP, 1f)
             onPick = { pick(LEFT) }
+        }
+        centerPane = Pane(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, MP, 1f)
+            onPick = { pick(CENTER) }
         }
         rightPane = Pane(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, MP, 1f)
             onPick = { pick(RIGHT) }
         }
 
+        fun sep() = View(this@MainActivity).apply {
+            layoutParams = LinearLayout.LayoutParams(2.dp(this@MainActivity), MP)
+            setBackgroundColor(0x33FFFFFF)
+        }
+
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(MP, 0, 1f)
             addView(leftPane)
-            addView(View(this@MainActivity).apply {
-                layoutParams = LinearLayout.LayoutParams(2.dp(this@MainActivity), MP)
-                setBackgroundColor(0x33FFFFFF)
-            })
+            addView(sep())
+            addView(centerPane)
+            addView(sep())
             addView(rightPane)
         }
 
@@ -131,7 +143,7 @@ class MainActivity : Activity() {
         refreshStatus()
 
         val pickSide = intent.getIntExtra("pickSide", -1)
-        if (pickSide == LEFT || pickSide == RIGHT) {
+        if (pickSide in SIDES) {
             loadApps { list -> showPicker(pickSide, list, applyAfterPick = true) }
         } else {
             loadApps { startWizard() }
@@ -141,6 +153,7 @@ class MainActivity : Activity() {
     private fun startWizard() {
         when {
             leftPkg == null -> showPickerSequential(LEFT)
+            centerPkg == null -> showPickerSequential(CENTER)
             rightPkg == null -> showPickerSequential(RIGHT)
         }
     }
@@ -157,60 +170,67 @@ class MainActivity : Activity() {
     /* ---------------- 启动分屏 ---------------- */
     private fun startSplit() {
         val l = leftPkg
+        val c = centerPkg
         val r = rightPkg
-        if (l == null || r == null) {
-            toast("请先选好左右两个应用")
+        if (l == null || c == null || r == null) {
+            toast("请先选好左中右三个应用")
             return
         }
-        if (l == r) {
-            toast("左右不能是同一个应用")
+        if (setOf(l, c, r).size != 3) {
+            toast("三个窗口不能是同一个应用")
             return
         }
-        reallyStart(l, r)
+        reallyStart(l, c, r)
     }
 
-    private fun reallyStart(l: String, r: String) {
-        // 对这两个应用隐藏状态栏/导航栏，回桌面由悬浮条监听 HOME 自动还原
-        Thread { AppLauncher.applyImmersive(this, listOf(l, r)) }.start()
+    private fun reallyStart(l: String, c: String, r: String) {
+        Thread { AppLauncher.applyImmersive(this, listOf(l, c, r)) }.start()
 
         ensureOverlay()
+        ensureDividers()
         val prefs = getSharedPreferences("split", MODE_PRIVATE)
-        val rect = AppLauncher.screenRect(this)
-        if (dividerX == 0) dividerX = rect.width() / 2
-        prefs.edit().putInt("dividerX", dividerX).apply()
+        prefs.edit().putInt("dividerX1", dividerX1).putInt("dividerX2", dividerX2).apply()
 
         startButton.isEnabled = false
-        AppLauncher.startPair(this, l, r, dividerX) { msg ->
+        AppLauncher.startTriple(this, l, c, r, dividerX1, dividerX2) { msg ->
             startButton.isEnabled = true
             toast(msg)
         }
-        // 选应用界面先退到后台，露出刚启动的两个窗口
         handler.postDelayed({ moveTaskToBack(true) }, 400)
     }
 
-    /** 只替换某一侧的应用：启动新应用 → 重新 resize 两个窗口 */
+    private fun ensureDividers() {
+        if (dividerX1 == 0 || dividerX2 == 0) {
+            val (d1, d2) = AppLauncher.defaultDividers(this)
+            if (dividerX1 == 0) dividerX1 = d1
+            if (dividerX2 == 0) dividerX2 = d2
+        }
+    }
+
+    /** 只替换某一侧的应用：启动新应用 → 重新 resize 三个窗口 */
     private fun applySide(side: Int, pkg: String) {
         val l = leftPkg
+        val c = centerPkg
         val r = rightPkg
-        val prefs = getSharedPreferences("split", MODE_PRIVATE)
-        if (dividerX == 0) dividerX = AppLauncher.screenRect(this).width() / 2
-        prefs.edit().putInt("dividerX", dividerX).apply()
-        if (l == null || r == null) {
+        if (l == null || c == null || r == null) {
             startSplit()
             return
         }
-        Thread { AppLauncher.applyImmersive(this, listOf(l, r)) }.start()
+        ensureDividers()
+        val prefs = getSharedPreferences("split", MODE_PRIVATE)
+        prefs.edit().putInt("dividerX1", dividerX1).putInt("dividerX2", dividerX2).apply()
+        Thread { AppLauncher.applyImmersive(this, listOf(l, c, r)) }.start()
         ensureOverlay()
-        AppLauncher.launchSingle(this, pkg, AppLauncher.boundsFor(this, dividerX, side == LEFT))
+        AppLauncher.launchSingle(this, pkg, AppLauncher.boundsFor(this, dividerX1, dividerX2, side))
         handler.postDelayed({
-            Thread { AppLauncher.resizeStacks(this, l, r, dividerX) }.start()
+            Thread { AppLauncher.resizeTriple(this, l, c, r, dividerX1, dividerX2) }.start()
         }, 1300)
     }
 
-    /** 中间的紫色分隔条需要悬浮窗权限 */
+    /** 中间的分隔线需要悬浮窗权限 */
     private fun ensureOverlay() {
         if (!Settings.canDrawOverlays(this)) {
-            toast("开启「悬浮窗」权限后，中间的紫色条才能拖动调比例")
+            toast("开启「悬浮窗」权限后，中间的细线才能拖动调比例")
             try {
                 startActivity(
                     Intent(
@@ -231,11 +251,12 @@ class MainActivity : Activity() {
     /* ---------------- 状态 ---------------- */
     private fun refreshPanes() {
         leftPane.bind(leftPkg)
+        centerPane.bind(centerPkg)
         rightPane.bind(rightPkg)
     }
 
     private fun refreshFooter() {
-        footer.text = "长按「开始分屏」= 重新检测 ADB · 点此看开启方法 · 分屏后拖中间紫条改比例"
+        footer.text = "长按「开始分屏」= 重新检测 ADB · 点此看开启方法 · 分屏后拖两条细线改比例"
         footer.setTextColor(C_TEXT_FAINT)
     }
 
@@ -247,7 +268,7 @@ class MainActivity : Activity() {
             val ready = AppLauncher.isAdbReady()
             handler.post {
                 if (ready) {
-                    statusView.text = "本地 ADB 已就绪 · 任意应用可强制并排"
+                    statusView.text = "本地 ADB 已就绪 · 任意应用可强制三段分屏"
                     statusView.setTextColor(C_OK)
                     statusView.setBackgroundColor(0x00000000)
                 } else {
@@ -259,10 +280,20 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun sideKey(side: Int) = when (side) {
+        LEFT -> "left"
+        CENTER -> "center"
+        else -> "right"
+    }
+
     private fun setSide(side: Int, pkg: String?) {
-        if (side == LEFT) leftPkg = pkg else rightPkg = pkg
+        when (side) {
+            LEFT -> leftPkg = pkg
+            CENTER -> centerPkg = pkg
+            else -> rightPkg = pkg
+        }
         getSharedPreferences("split", MODE_PRIVATE).edit()
-            .putString(if (side == LEFT) "left" else "right", pkg)
+            .putString(sideKey(side), pkg)
             .apply()
         refreshPanes()
     }
@@ -280,8 +311,8 @@ class MainActivity : Activity() {
             .setTitle(if (ready) "本地 ADB：已就绪" else "本地 ADB：未连接")
             .setMessage(
                 if (ready) {
-                    "已连到车机本地的 adbd，任意应用都能强制并排分屏。\n\n" +
-                        "分屏后拖中间的紫色竖条改比例；按桌面键（HOME）自动还原全屏与状态栏。"
+                    "已连到车机本地的 adbd，任意应用都能强制三段分屏。\n\n" +
+                        "分屏后拖中间的两条细线改比例；按桌面键（HOME）自动还原全屏与状态栏。"
                 } else {
                     "本应用通过连车机本地的 adbd 执行 am stack resize 来强制分屏，需要先让 adbd 监听端口（一次性）：\n\n" +
                         "1. 车机开启开发者选项 + USB 调试，用电脑连上\n" +
@@ -360,9 +391,14 @@ class MainActivity : Activity() {
                 when {
                     applyAfterPick -> handler.postDelayed({ applySide(side, app.packageName) }, 220)
                     sequential -> handler.postDelayed({
-                        if (side == LEFT && rightPkg == null) {
-                            showPickerSequential(RIGHT)
-                        } else if (leftPkg != null && rightPkg != null) {
+                        val next = when {
+                            side == LEFT && centerPkg == null -> CENTER
+                            side != RIGHT && rightPkg == null -> RIGHT
+                            else -> -1
+                        }
+                        if (next in SIDES) {
+                            showPickerSequential(next)
+                        } else if (leftPkg != null && centerPkg != null && rightPkg != null) {
                             startSplit()
                         }
                     }, 250)
@@ -371,9 +407,17 @@ class MainActivity : Activity() {
         }
 
         val step = if (sequential) {
-            if (side == LEFT) "第 1 步 · 左侧应用" else "第 2 步 · 右侧应用"
+            when (side) {
+                LEFT -> "第 1 步 · 左侧应用"
+                CENTER -> "第 2 步 · 中间应用"
+                else -> "第 3 步 · 右侧应用"
+            }
         } else {
-            if (side == LEFT) "左侧应用" else "右侧应用"
+            when (side) {
+                LEFT -> "左侧应用"
+                CENTER -> "中间应用"
+                else -> "右侧应用"
+            }
         }
         val dialog = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(step)
@@ -458,7 +502,7 @@ class MainActivity : Activity() {
         if (hasFocus) fullscreen()
     }
 
-    /* ---------------- 半屏选择面板 ---------------- */
+    /* ---------------- 选择面板 ---------------- */
     private class Pane(context: Context) : FrameLayout(context) {
 
         var onPick: (() -> Unit)? = null
@@ -531,6 +575,8 @@ class MainActivity : Activity() {
 
     private companion object {
         const val LEFT = 0
-        const val RIGHT = 1
+        const val CENTER = 1
+        const val RIGHT = 2
+        val SIDES = intArrayOf(LEFT, CENTER, RIGHT)
     }
 }
